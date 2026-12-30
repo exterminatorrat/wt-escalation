@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_PAYLOAD = 16384;
+const MAX_CLIENTS = 16;
+const MAX_WAITING_BYTES = 1024 * 1024;
+const MAX_MESSAGES_PER_SECOND = 60;
+const PING_EVERY_MS = 25000;
 
 function encodeFrame(opcode, payload) {
   const length = payload.length;
@@ -30,6 +34,9 @@ function parseFrame(buffer) {
   const masked = (second & 0x80) !== 0;
   let length = second & 0x7f;
   let offset = 2;
+  // Browsers send our short messages whole, so split or extended frames are refused.
+  if ((first & 0xf0) !== 0x80 || ![1, 8, 9, 10].includes(opcode)) throw new Error('Unsupported WebSocket frame');
+  if (opcode >= 8 && length > 125) throw new Error('WebSocket control frame too large');
   if (length === 126) {
     if (buffer.length < 4) return null;
     length = buffer.readUInt16BE(2);
@@ -51,11 +58,12 @@ function parseFrame(buffer) {
   return { opcode, payload, consumed: offset + length };
 }
 
-export function attachWsHub(server, { allowPeer, authorize, onConnect, onMessage }) {
+export function attachWsHub(server, { allowPeer, authorize, onConnect, onMessage, pingEveryMs = PING_EVERY_MS }) {
   const clients = new Set();
 
   function sendText(client, text) {
     if (client.closed || !client.socket.writable) return;
+    if (client.socket.writableLength > MAX_WAITING_BYTES) { client.socket.destroy(); return; }
     try {
       client.socket.write(encodeFrame(1, Buffer.from(text, 'utf8')));
     } catch {
@@ -82,6 +90,7 @@ export function attachWsHub(server, { allowPeer, authorize, onConnect, onMessage
   }
 
   function reject(socket, status, message) {
+    socket.on('error', () => {});
     try {
       socket.write(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     } catch {}
@@ -98,6 +107,8 @@ export function attachWsHub(server, { allowPeer, authorize, onConnect, onMessage
     if (String(req.headers.upgrade || '').toLowerCase() !== 'websocket' || typeof key !== 'string' || !key) {
       return reject(socket, 400, 'Bad Request');
     }
+    if (req.headers['sec-websocket-version'] !== '13') return reject(socket, 426, 'Upgrade Required');
+    if (clients.size >= MAX_CLIENTS) return reject(socket, 503, 'Too Many Devices');
     const accept = createHash('sha1').update(key + GUID).digest('base64');
     socket.write(
       'HTTP/1.1 101 Switching Protocols\r\n' +
@@ -105,8 +116,12 @@ export function attachWsHub(server, { allowPeer, authorize, onConnect, onMessage
       'Connection: Upgrade\r\n' +
       `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
     );
-    const client = { socket, closed: false, buffer: Buffer.alloc(0) };
+    socket.setTimeout(0);
+    socket.setNoDelay(true);
+    const client = { socket, closed: false, buffer: Buffer.alloc(0), alive: true, second: 0, messages: 0 };
     clients.add(client);
+    // Node leaves our half open when a device hangs up, so close it here.
+    socket.on('end', () => socket.destroy());
     socket.on('close', () => { client.closed = true; clients.delete(client); });
     socket.on('error', () => { client.closed = true; clients.delete(client); });
     const processBuffer = () => {
@@ -124,7 +139,9 @@ export function attachWsHub(server, { allowPeer, authorize, onConnect, onMessage
             continue;
           }
           if (frame.opcode === 1) {
-            if (onMessage) onMessage(client, frame.payload.toString('utf8'));
+            const second = Math.floor(Date.now() / 1000);
+            if (client.second !== second) { client.second = second; client.messages = 0; }
+            if (++client.messages <= MAX_MESSAGES_PER_SECOND && onMessage) onMessage(client, frame.payload.toString('utf8'));
           }
         }
       } catch {
@@ -133,6 +150,7 @@ export function attachWsHub(server, { allowPeer, authorize, onConnect, onMessage
     };
     socket.on('data', chunk => {
       if (client.closed) return;
+      client.alive = true;
       client.buffer = client.buffer.length ? Buffer.concat([client.buffer, chunk]) : Buffer.from(chunk);
       processBuffer();
     });
@@ -140,6 +158,17 @@ export function attachWsHub(server, { allowPeer, authorize, onConnect, onMessage
     if (onConnect) onConnect(client);
     if (client.buffer.length) processBuffer();
   });
+
+  // Devices that went to sleep or left the Wi-Fi stop answering; let them go.
+  const pingTimer = setInterval(() => {
+    for (const client of [...clients]) {
+      if (!client.alive) { client.socket.destroy(); continue; }
+      client.alive = false;
+      try { client.socket.write(encodeFrame(9, Buffer.alloc(0))); } catch {}
+    }
+  }, pingEveryMs);
+  pingTimer.unref();
+  server.on('close', () => clearInterval(pingTimer));
 
   return {
     broadcast,
