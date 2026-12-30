@@ -8,6 +8,35 @@ Standalone, dependency-free read-only live map viewer for War Thunder Nuclear Es
 - War Thunder running on the same computer with its local browser-map interface available on `127.0.0.1:8111`
 - For mobile pairing: the PC and iPad/phone on the same trusted private Wi-Fi
 
+## Set up on a new PC from scratch
+
+1. Install Git and Node.js 20 or later.
+   - Windows (PowerShell): `winget install Git.Git OpenJS.NodeJS.LTS`
+   - macOS: `brew install git node`
+   - Linux: install `git` and Node.js 20+ from your package manager or [nodejs.org](https://nodejs.org/)
+2. Clone the repository and enter it:
+
+   ```sh
+   git clone https://github.com/exterminatorrat/wt-escalation.git
+   cd wt-escalation
+   ```
+
+3. Run the tests:
+
+   ```sh
+   node --test lite/server.test.mjs
+   ```
+
+4. Start War Thunder and confirm the local map is reachable by opening `http://127.0.0.1:8111` in a browser.
+5. Start the viewer with LAN pairing:
+
+   ```sh
+   node lite/server.mjs --lan
+   ```
+
+   Open `http://127.0.0.1:8788/viewer` on the gaming PC and sign in with username `viewer` and the random password printed at startup. On Windows, allow the private-network firewall prompt or click **Allow LAN** in the Mobile modal.
+6. On the iPad/phone (same private Wi-Fi), click **Mobile** in the viewer header and scan the QR code.
+
 ## Quick start
 
 From the repository root:
@@ -45,3 +74,7 @@ See [lite/README.md](lite/README.md) for the full feature list, relay restrictio
 ## Attribution
 
 Bundled map artwork, mission data, and icons under `assets/nt-map` come from Majorlier's Nuclear Thunder Interactive Map / WT-TAC. This is an unofficial community project and is not affiliated with Gaijin Entertainment.
+
+## Contributors
+
+- Harry Jin ([@exterminatorrat](https://github.com/exterminatorrat))
