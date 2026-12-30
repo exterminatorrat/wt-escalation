@@ -44,8 +44,9 @@ const copyFirewallBtn = document.querySelector('#copy-firewall');
 const allowLanBtn = document.querySelector('#allow-lan');
 const firewallResultEl = document.querySelector('#firewall-result');
 
-const POLL_MS = 500;
-const OFFLINE_AFTER = 2;
+const POLL_MS = 250;
+const OFFLINE_AFTER_MS = 900;
+const ICON_RETRY_MS = 30000;
 const ZOOM_MIN = 1;
 const ZOOM_MAX = 64;
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -71,7 +72,10 @@ let activeMapKey = '';
 let teamHint = 0;
 let connected = false;
 let inMatch = false;
-let pollFailures = 0;
+let failingSince = 0;
+let lastSnapshot = '';
+let markerKey = '';
+let announcedMapKey = '';
 let polling = false;
 let pollTimer = null;
 let rafId = 0;
@@ -83,6 +87,7 @@ const pointers = new Map();
 let gesture = null;
 const iconCache = new Map();
 const iconLoading = new Map();
+const iconFailedAt = new Map();
 let syncMode = loadSyncMode();
 let ws = null;
 let wsRetryTimer = null;
@@ -191,7 +196,7 @@ function getIcon(path, color) {
   if (!path) return null;
   const key = `${path}|${color}`;
   if (iconCache.has(key)) return iconCache.get(key);
-  if (iconLoading.has(key)) return null;
+  if (iconLoading.has(key) || Date.now() - (iconFailedAt.get(key) ?? -Infinity) < ICON_RETRY_MS) return null;
   const loading = fetch(path, { cache: 'force-cache' })
     .then(response => {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -216,6 +221,7 @@ function getIcon(path, color) {
     })
     .catch(() => {
       iconLoading.delete(key);
+      iconFailedAt.set(key, Date.now());
       return null;
     });
   iconLoading.set(key, loading);
@@ -474,6 +480,11 @@ function applySharedView(payload) {
   }
   pendingSharedView = null;
   view = { scale: clamp(scale, ZOOM_MIN, ZOOM_MAX), tx, ty };
+  if (Number.isFinite(source.cx) && Number.isFinite(source.cy)) {
+    const side = Math.min(width, height) * view.scale;
+    view.tx = side * (0.5 - source.cx);
+    view.ty = side * (0.5 - source.cy);
+  }
   clampView();
   scheduleRender();
 }
@@ -484,7 +495,10 @@ function queueSync(immediate = false) {
   const send = () => {
     syncTimer = null;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    ws.send(JSON.stringify({ type: 'setView', payload: { mapKey: activeMapKey, scale: view.scale, tx: view.tx, ty: view.ty } }));
+    const side = Math.min(width, height) * view.scale;
+    const payload = { mapKey: activeMapKey, scale: view.scale, tx: view.tx, ty: view.ty, cx: 0.5 - view.tx / side, cy: 0.5 - view.ty / side };
+    announcedMapKey = activeMapKey;
+    ws.send(JSON.stringify({ type: 'setView', payload }));
   };
   if (immediate) send();
   else syncTimer = setTimeout(send, 120);
@@ -542,7 +556,9 @@ function connectWS() {
     }
     if (message.payload.mapKey === activeMapKey) {
       applySharedView(message.payload);
-    } else if (!message.payload.mapKey || message.payload.mapKey !== activeMapKey) {
+    } else if (announcedMapKey !== activeMapKey) {
+      // Say once which map this device shows. Answering every time would make
+      // two devices on different maps reply to each other without end.
       queueSync(true);
     }
   };
@@ -678,13 +694,21 @@ function positionMarkers() {
 }
 
 function clearMarkers() {
+  markerKey = '';
   markerLayer.replaceChildren();
   markerNodes = [];
 }
 
 function buildMarkers() {
+  const show = inMatch && bounds && pois.length > 0;
+  const key = show ? JSON.stringify(pois.map((_poi, index) => hits[index]?.id ?? '')) : '';
+  if (show && key === markerKey) {
+    positionMarkers();
+    return;
+  }
   clearMarkers();
-  if (!inMatch || !bounds || pois.length === 0) return;
+  if (!show) return;
+  markerKey = key;
   for (let index = 0; index < pois.length; index++) {
     const hit = hits[index];
     const el = document.createElement('div');
@@ -767,7 +791,6 @@ function render() {
 }
 
 function scheduleRender() {
-  positionMarkers();
   if (rafId) return;
   rafId = requestAnimationFrame(render);
 }
@@ -840,7 +863,18 @@ function setLive(show) {
   if (show) resizeCanvas();
 }
 
-function goOffline(initial) {
+const WAITING_FOR_GAME = ['Waiting for War Thunder', 'Open War Thunder on your computer. The live map will appear when its local interface is reachable.', 'Waiting for game'];
+
+// Says what is missing, so it is clear which end to look at.
+function offlineReason(error) {
+  if (error?.status === 401) return ['Pair this device again', 'The viewer was restarted on the computer. Click Mobile there and scan the new QR code. On the computer itself, use the sign-in link in the viewer’s window.', 'Not paired'];
+  if (!error || error.status) return WAITING_FOR_GAME;
+  return ['Can’t reach the viewer', 'Check that the viewer’s window is still open on the computer and that this device is on the same Wi-Fi.', 'Viewer unreachable'];
+}
+
+function goOffline(initial, error) {
+  const [title, copy, status] = offlineReason(error);
+  lastSnapshot = '';
   connected = false;
   inMatch = false;
   teamHint = 0;
@@ -851,53 +885,67 @@ function goOffline(initial) {
   pois = [];
   hits = [];
   clearMarkers();
-  showWaiting('Waiting for War Thunder', 'Open War Thunder on your computer. The live map will appear when its local interface is reachable.');
-  statusEl.textContent = initial ? 'Connecting' : 'Waiting for game';
+  showWaiting(title, copy);
+  statusEl.textContent = initial ? 'Connecting' : status;
   dotEl.classList.remove('live');
 }
 
-async function fetchJson(path) {
+async function fetchText(path) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3500);
   try {
     const response = await fetch(path, { cache: 'no-store', signal: controller.signal });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return await response.json();
+    if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
+    return await response.text();
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchJson(path) {
+  return JSON.parse(await fetchText(path));
 }
 
 async function loadLayouts() {
   try {
     const data = await fetchJson('/viewer/maps');
     layouts = Array.isArray(data.layouts) ? data.layouts : [];
+    lastSnapshot = '';
   } catch {
-    layouts = [];
+    // Without this data there are no targets, so keep trying.
+    setTimeout(loadLayouts, 3000);
+    return;
   }
   preloadIcons();
   scheduleRender();
 }
 
+function pollFailed(error) {
+  const now = Date.now();
+  failingSince ||= now;
+  if (!connected || error?.status === 401 || now - failingSince >= OFFLINE_AFTER_MS) goOffline(false, error);
+  else statusEl.textContent = 'Reconnecting';
+}
+
 async function poll() {
-  if (polling) return;
+  if (polling || document.hidden) return;
   polling = true;
   try {
-    const [infoResult, objectResult, indicatorResult] = await Promise.allSettled([fetchJson('/map_info.json'), fetchJson('/map_obj.json'), fetchJson('/indicators')]);
-    if (infoResult.status === 'rejected' || objectResult.status === 'rejected') {
-      pollFailures++;
-      if (pollFailures >= OFFLINE_AFTER || !connected) goOffline(false);
-      else statusEl.textContent = 'Reconnecting';
+    let text;
+    try { text = await fetchText('/viewer/live'); } catch (error) { pollFailed(error); return; }
+    failingSince = 0;
+    connected = true;
+    if (inMatch && text === lastSnapshot) {
+      statusEl.textContent = 'Map available';
+      ensureMapImage(mapInfo?.map_generation);
       return;
     }
-    pollFailures = 0;
-    connected = true;
-    if (indicatorResult.status === 'fulfilled' && typeof indicatorResult.value?.type === 'string' && indicatorResult.value.type) {
-      const hint = inferTeamFromCraft(indicatorResult.value.type);
+    const { info, objects: liveObjects, indicators } = JSON.parse(text);
+    if (typeof indicators?.type === 'string' && indicators.type) {
+      const hint = inferTeamFromCraft(indicators.type);
       if (hint) teamHint = hint;
     }
-    const info = infoResult.value;
-    const objectList = Array.isArray(objectResult.value) ? objectResult.value : [];
+    const objectList = Array.isArray(liveObjects) ? liveObjects : [];
     const infoBounds = boundsFromMapInfo(info);
     const incomingGeneration = infoBounds && info && info.map_generation !== undefined ? info.map_generation : undefined;
     const previousGeneration = mapInfo && mapInfo.map_generation !== undefined ? mapInfo.map_generation : undefined;
@@ -940,6 +988,7 @@ async function poll() {
     }
 
     if (!activeBounds) {
+      inMatch = false;
       layout = null;
       myTeam = 0;
       bounds = null;
@@ -989,10 +1038,9 @@ async function poll() {
     statusEl.textContent = 'Map available';
     dotEl.classList.add('live');
     scheduleRender();
+    lastSnapshot = text;
   } catch {
-    pollFailures++;
-    if (pollFailures >= OFFLINE_AFTER || !connected) goOffline(false);
-    else statusEl.textContent = 'Reconnecting';
+    pollFailed();
   } finally {
     polling = false;
     clearTimeout(pollTimer);
@@ -1090,7 +1138,7 @@ fitBtn.addEventListener('click', () => {
 
 retryBtn.addEventListener('click', () => {
   clearTimeout(pollTimer);
-  pollFailures = 0;
+  failingSince = 0;
   statusEl.textContent = 'Connecting';
   poll();
 });
@@ -1157,7 +1205,7 @@ function renderMobileModal() {
   firewallCommandEl.textContent = info.firewallCommand || '—';
   if (!info.lanEnabled) {
     lanWarningEl.hidden = false;
-    lanWarningEl.textContent = 'Server is bound to local-only (' + info.bindHost + '). Restart with node lite/server.mjs --lan to enable QR pairing on this Wi-Fi.';
+    lanWarningEl.textContent = 'Server is bound to local-only (' + info.bindHost + '). Close it and open the Start WT-Escalation file, or run node lite/server.mjs --lan, to enable QR pairing on this Wi-Fi.';
     qrImageEl.hidden = true;
     qrImageEl.removeAttribute('src');
     qrPlaceholderEl.hidden = false;
