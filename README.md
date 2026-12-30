@@ -1,0 +1,47 @@
+# WT-Escalation
+
+Standalone, dependency-free read-only live map viewer for War Thunder Nuclear Escalation. It relays the game's local `127.0.0.1:8111` map endpoints, renders the Nuclear Escalation map with static target data, highlights the GPS marker when it is inside the 100 m AGM-154A1 JSOW blast radius of a target, and supports LAN mobile pairing plus PC↔iPad view sync.
+
+## Requirements
+
+- Node.js 20 or later
+- War Thunder running on the same computer with its local browser-map interface available on `127.0.0.1:8111`
+- For mobile pairing: the PC and iPad/phone on the same trusted private Wi-Fi
+
+## Quick start
+
+From the repository root:
+
+```sh
+node lite/server.mjs --lan
+```
+
+Open the printed URL on the gaming PC (`http://127.0.0.1:8788/viewer` by default). The startup output prints the Basic-auth username (`viewer`) and a random password. Click **Mobile** in the viewer header and scan the QR code with the iPad/phone camera.
+
+Loopback only (no mobile pairing):
+
+```sh
+node lite/server.mjs
+```
+
+Custom port:
+
+```sh
+node lite/server.mjs --lan --port 9000
+```
+
+Use only on a trusted private network; do not expose this HTTP service publicly.
+
+## Verify
+
+```sh
+node --test lite/server.test.mjs
+```
+
+## Documentation
+
+See [lite/README.md](lite/README.md) for the full feature list, relay restrictions, QR pairing details, and verification notes.
+
+## Attribution
+
+Bundled map artwork, mission data, and icons under `assets/nt-map` come from Majorlier's Nuclear Thunder Interactive Map / WT-TAC. This is an unofficial community project and is not affiliated with Gaijin Entertainment.
