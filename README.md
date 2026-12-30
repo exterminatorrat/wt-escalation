@@ -75,11 +75,10 @@ These numbers come from the bundled mission files. Nobody has checked them in a 
 ## How it works
 
 ```mermaid
-flowchart LR
-  game["War Thunder<br>127.0.0.1:8111"] -->|"your map and aiming point"| viewer["WT-Escalation<br>on the same PC"]
-  files["Mission files<br>target positions"] --> viewer
-  viewer -->|home Wi-Fi| ipad["iPad or phone"]
-  viewer --> pc["PC browser"]
+flowchart TD
+  game["War Thunder<br>127.0.0.1:8111"] -->|your live map| viewer["WT-Escalation<br>on the same PC"]
+  files["Mission files<br>in this project"] -->|targets| viewer
+  viewer -->|home Wi-Fi| screens["iPad, phone<br>or PC browser"]
 ```
 
 1. War Thunder serves its own map at `127.0.0.1:8111` while you play. The viewer reads it and works out which map you are on.
