@@ -14,8 +14,8 @@ const stop = server => new Promise(resolve => { server.closeWs(); server.closeAl
 before(async () => {
   game = await startFakeGame();
   // An S-300 radar with no other target near the edge of its circle to the east.
-  target = game.enemies.find(item => item.label === 'S-300 · Radar' && [99, 101, 150].every(meters =>
-    game.enemies.every(other => other === item || Math.hypot(other.xKm - item.xKm - meters / 1000, other.zKm - item.zKm) > 0.11)));
+  target = game.enemies.find(item => item.label === 'S-300 · Radar' && [9.8, 10.2, 50, 150].every(meters =>
+    game.enemies.every(other => other === item || Math.hypot(other.xKm - item.xKm - meters / 1000, other.zKm - item.zKm) > 0.011)));
   viewer = createViewer({ upstream: game.origin, secret: 's' });
   await listen(viewer);
   url = `http://127.0.0.1:${viewer.address().port}/viewer`;
@@ -26,8 +26,8 @@ before(async () => {
 });
 after(async () => { await pc?.close(); await ipad?.close(); await stop(viewer); await game.close(); });
 
-test('the aiming point is yellow just outside 100 m of a target and green just inside, on both devices', async () => {
-  for (const [meters, green] of [[101, false], [99, true], [101, false], [0, true], [150, false]]) {
+test('the aiming point is yellow just outside 10 m of a target and green just inside, on both devices', async () => {
+  for (const [meters, green] of [[10.2, false], [9.8, true], [10.2, false], [0, true], [50, false], [150, false]]) {
     game.aimAt(target, meters);
     for (const device of [pc, ipad]) {
       const state = await device.until(now => onScreen(now) && now.markers[0].green === green);

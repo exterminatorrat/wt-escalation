@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { request as httpRequest } from 'node:http';
 import { readFileSync } from 'node:fs';
 import {
-  JSOW_A1_KILL_RADIUS_M,
+  GREEN_RADIUS_M,
   MAP_CONFIGS,
   boundsFromLayout,
   boundsFromMapInfo,
@@ -282,17 +282,17 @@ test('static target layouts are served read-only from bundled Majorlier map data
   } finally { await close(viewer); await close(original); }
 });
 
-test('GPS marker turns green inside the 100 m AGM-154A1 JSOW kill radius', () => {
+test('GPS marker turns green within 10 m of a target', () => {
   const target = { xKm: 10, zKm: -20, label: 'S-300 · Radar' };
-  const nearby = { xKm: 10.080, zKm: -20, label: 'S-300 · Launcher' };
-  assert.equal(JSOW_A1_KILL_RADIUS_M, 100);
+  const nearby = { xKm: 10.008, zKm: -20, label: 'S-300 · Launcher' };
+  assert.equal(GREEN_RADIUS_M, 10);
   assert.equal(findBlastHit({ xKm: 10, zKm: -20 }, [target]).target, target);
-  assert.equal(findBlastHit({ xKm: 10.050, zKm: -20 }, [target]).target, target);
-  assert.equal(findBlastHit({ xKm: 10.0999, zKm: -20 }, [target]).target, target);
-  assert.equal(findBlastHit({ xKm: 10.1001, zKm: -20 }, [target]), null);
-  assert.equal(findBlastHit({ xKm: 10.15, zKm: -20 }, [target]), null);
-  assert.equal(findBlastHit({ xKm: 10.020, zKm: -20 }, [target, nearby]).target, target);
-  assert.equal(findBlastHit({ xKm: 10.090, zKm: -20 }, [target, nearby]).target, nearby);
+  assert.equal(findBlastHit({ xKm: 10.005, zKm: -20 }, [target]).target, target);
+  assert.equal(findBlastHit({ xKm: 10.0099, zKm: -20 }, [target]).target, target);
+  assert.equal(findBlastHit({ xKm: 10.0101, zKm: -20 }, [target]), null);
+  assert.equal(findBlastHit({ xKm: 10.1, zKm: -20 }, [target]), null);
+  assert.equal(findBlastHit({ xKm: 10.002, zKm: -20 }, [target, nearby]).target, target);
+  assert.equal(findBlastHit({ xKm: 10.009, zKm: -20 }, [target, nearby]).target, nearby);
   assert.equal(findBlastHit({ xKm: 0, zKm: 0 }, []), null);
 });
 

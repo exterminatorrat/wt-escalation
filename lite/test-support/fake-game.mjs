@@ -20,7 +20,9 @@ export async function startFakeGame({ map = 'kamchatka', craft = 'f_15ex', port 
   const state = { mode: 'battle', poi: null, generation: 1, craft, extra: [] };
   const counts = {};
 
-  const point = (xKm, zKm) => worldToNormalized(bounds, xKm, zKm);
+  // Six decimals, as in published samples of the real feed. One step is 0.13 m or 0.26 m, depending on the map.
+  const round = value => Math.round(value * 1e6) / 1e6;
+  const point = (xKm, zKm) => { const pos = worldToNormalized(bounds, xKm, zKm); return { x: round(pos.x), y: round(pos.y) }; };
   const objects = () => {
     const list = layout.airfields.map(field => {
       const pos = point(field.xKm, field.zKm);

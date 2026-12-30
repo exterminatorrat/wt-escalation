@@ -26,8 +26,32 @@ The window prints a user name (`viewer`), a password that changes on every start
 ## Targets and the green marker
 
 - Target positions come from the mission files in `assets/nt-map` (`map_data_*.json`), for four maps and their mirrored versions. They are fixed starting positions. The game's feed doesn't say whether a target is still alive.
-- The marker (`point_of_interest` in the feed) turns green within `100` m of an enemy target. The closest target wins.
-- The AGM-154A1's warhead is 87.1 kg of Comp. H6, 117.59 kg of TNT equivalent, which matches the [public datamine](https://github.com/gszabi99/War-Thunder-Datamine) (game version 2.63.0.52, checked December 30, 2026). No source was found for 100 m as its kill radius. A reading of the same tables gives blast damage out to about 20 m and fragments, thinning with distance, to about 119 m.
+- The marker (`point_of_interest` in the feed) turns green within `GREEN_RADIUS_M`, 10 m, of an enemy target. The closest target wins. Until your side is known, targets of both sides count. Targets on the same side are never closer than 76 m to each other.
+- 10 m is about 4 px on an iPad at full zoom, so the ring around a hit target is drawn at least 16 px in radius. The color follows the real distance, not the ring.
+
+### How precise 10 m is
+
+**The feed.** Published samples of `/map_obj.json` give `x` and `y` with up to six decimals ([one](https://github.com/lucasvmx/WarThunder-localhost-documentation/blob/master/MapObjects/MapObjects.md), [two](https://github.com/NolanMullins/wt-modern-8111/blob/main/docs/localhost-8111-api.md)). Neither includes an aiming point, so it is an assumption that those are written the same way.
+
+| Map | Width | One step of the sixth decimal |
+| --- | --- | --- |
+| South Eastern City, Kamchatka | 131.072 km | 0.13 m |
+| Archipelago, Northern Islands | 262.144 km | 0.26 m |
+
+**The target positions.** The distance from a target's position to the nearest unit or building listed at its site, in the bundled files for all four maps and their mirrors:
+
+| Target | Distance | Why |
+| --- | --- | --- |
+| SAM radars and launchers, ranks 37 and up | 0 m | The layout for the highest ranks is used. |
+| The same, below rank 37 | 0 to 137 m | Sites have other layouts there. Depending on the rank, 10 to 31 of the 84 on a map are more than 10 m off. |
+| Short-range defence, early-warning radars | 0 m | |
+| Fuel and ammo depots, assembly areas | 0 m | The main building stands on the position. An assembly area's two others are 121 m or more away. |
+| Strongpoints | 27.5 m | The position is the middle of the site. The files list only vehicles there, out to 121 m. |
+| Tactical missiles (TBM) | Unknown | The position is the middle of a random spawn area. |
+
+Rank 37 is battle rating 13.3 by [WT-TAC](https://github.com/neuroZ68/wt-tac)'s formula. About 28 m would be the smallest radius that also reaches a vehicle at every strongpoint. No radius covers the TBMs reliably.
+
+**The weapon.** The AGM-154A1's warhead is 87.1 kg of Comp. H6, 117.59 kg of TNT equivalent, in the [public datamine](https://github.com/gszabi99/War-Thunder-Datamine) (game version 2.63.0.52, checked December 30, 2026). A reading of the same tables gives blast damage out to about 20 m and fragments, thinning with distance, to about 119 m. None of this was tested in the game.
 
 ## Pairing and Sync
 
@@ -58,6 +82,6 @@ War Thunder's own **Show QR for Assistant** button ([added on June 24, 2026](htt
 node --test
 ```
 
-Run it from the main folder. The tests start a made-up game on your computer and run the real viewer script on stand-in devices. They cover sign-in and pairing, the security checks above, all maps and mirrors, the marker at 99 m and 101 m, Sync between a PC and an iPad-sized screen, and losing and finding the game, the viewer and the pairing again.
+Run it from the main folder. The tests start a made-up game on your computer and run the real viewer script on stand-in devices. They cover sign-in and pairing, the security checks above, all maps and mirrors, the marker at 9.8 m and 10.2 m, Sync between a PC and an iPad-sized screen, and losing and finding the game, the viewer and the pairing again.
 
 They don't cover a live War Thunder client, a real iPad or browser, or the firewall commands on Windows and Linux.
