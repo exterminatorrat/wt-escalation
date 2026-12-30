@@ -1,80 +1,73 @@
 # WT-Escalation
 
-Standalone, dependency-free read-only live map viewer for War Thunder Nuclear Escalation. It relays the game's local `127.0.0.1:8111` map endpoints, renders the Nuclear Escalation map with static target data, highlights the GPS marker when it is inside the 100 m AGM-154A1 JSOW blast radius of a target, and supports LAN mobile pairing plus PC↔iPad view sync.
+Live second-screen map for War Thunder's Nuclear Escalation. It streams your map from the game's own localhost feed to an iPad or phone, overlays every target, and turns your aiming point green when it is within 100 m of one.
 
-## Requirements
+Read-only, with nothing to install besides Node.js.
 
-- Node.js 20 or later
-- War Thunder running on the same computer with its local browser-map interface available on `127.0.0.1:8111`
-- For mobile pairing: the PC and iPad/phone on the same trusted private Wi-Fi
+![Two views of the viewer. On the left the aiming point is 150 m from an S-300 radar and yellow. On the right it is 50 m away and green.](docs/sample.webp)
 
-## Set up on a new PC from scratch
+*Sample data from a made-up game, not a real match.*
 
-1. Install Git and Node.js 20 or later.
-   - Windows (PowerShell): `winget install Git.Git OpenJS.NodeJS.LTS`
-   - macOS: `brew install git node`
-   - Linux: install `git` and Node.js 20+ from your package manager or [nodejs.org](https://nodejs.org/)
-2. Clone the repository and enter it:
+## Set up
 
-   ```sh
-   git clone https://github.com/exterminatorrat/wt-escalation.git
-   cd wt-escalation
-   ```
+You need a Windows, macOS or Linux PC that runs War Thunder, and an iPad or phone on the same home Wi-Fi.
 
-3. Run the tests:
+1. Install [Node.js](https://nodejs.org) (the LTS version). You only do this once.
+2. [Download this project](https://github.com/exterminatorrat/wt-escalation/archive/refs/heads/initial-import.zip) and extract the ZIP.
+3. Open **Start WT-Escalation** in the extracted folder. On macOS or Linux, run `sh start.command` in a terminal there. The map opens in your browser, already signed in.
+4. Click **Mobile** and scan the code with the iPad's camera.
 
-   ```sh
-   node --test lite/server.test.mjs
-   ```
+If Windows asks about Node.js and your network, allow **Private networks** only. If the page doesn't open on the iPad, use **Allow LAN** in the same Mobile panel. The starter itself changes no settings.
 
-4. Start War Thunder and confirm the local map is reachable by opening `http://127.0.0.1:8111` in a browser.
-5. Start the viewer with LAN pairing:
+Start it before or after the game. The map appears when a battle loads. Keep the starter's window open while you play.
 
-   ```sh
-   node lite/server.mjs --lan
-   ```
+## Use it in a match
 
-   Open `http://127.0.0.1:8788/viewer` on the gaming PC and sign in with username `viewer` and the random password printed at startup. On Windows, allow the private-network firewall prompt or click **Allow LAN** in the Mobile modal.
-6. On the iPad/phone (same private Wi-Fi), click **Mobile** in the viewer header and scan the QR code.
+1. Join a Nuclear Escalation battle. The viewer works out the map and your side by itself.
+2. Set your aiming point in the game, as you normally do. It shows on the iPad as a yellow marker.
+3. Move it towards a target. Within 100 m the marker turns green and names the target.
+4. Drop as usual.
 
-## Quick start
+**Sync** keeps the PC and iPad on the same view. **Solo** lets one device move on its own.
 
-From the repository root:
+> **Green means "within 100 m", not "certain kill".** We found no source for 100 m as the AGM-154A1's kill radius. Our reading of the game's public data puts its blast damage at roughly 20 m, with thinning fragments out to about 120 m. The closer to the middle of the ring, the better.
 
-```sh
-node lite/server.mjs --lan
-```
+## What it reads, and what it doesn't do
 
-Open the printed URL on the gaming PC (`http://127.0.0.1:8788/viewer` by default). The startup output prints the Basic-auth username (`viewer`) and a random password. Click **Mobile** in the viewer header and scan the QR code with the iPad/phone camera.
+It reads the map data that War Thunder itself serves on your PC at `127.0.0.1:8111`: your map, the objects on it, your aiming point and your aircraft type. Target positions are fixed ones from the bundled mission files, not detected in your match.
 
-Loopback only (no mobile pairing):
+It never sends anything to the game, presses keys, reads game memory or changes game files.
 
-```sh
-node lite/server.mjs
-```
+### War Thunder's rules
 
-Custom port:
+This is an unofficial fan project. Gaijin has not approved, reviewed or endorsed it, and using it is your own decision.
 
-```sh
-node lite/server.mjs --lan --port 9000
-```
+- Gaijin staff have said that tools using the localhost data are [generally allowed](https://forum.warthunder.com/t/custom-localhost-map-for-air-sim/331827/8) as long as they don't act like an ESP overlay. They also say they don't approve individual tools.
+- We found no staff statement about showing target positions together with live data, or about a marker that turns green near a target. Those are the parts most open to question under the [EULA](https://legal.gaijin.net/eula)'s ban on software that gives an unfair advantage.
 
-Use only on a trusted private network; do not expose this HTTP service publicly.
+### Want Gaijin's own app?
 
-## Verify
+The official WT Assistant app can show the game's tactical map. In War Thunder, press **Show QR for Assistant** on the spawn screen or in the in-game settings and scan that code. It doesn't show this project's targets, and we found no documented way for other viewers to use that connection.
 
-```sh
-node --test lite/server.test.mjs
-```
+## If something doesn't work
 
-## Documentation
+| What you see | What to do |
+| --- | --- |
+| The starter says Node.js is missing | Install the LTS version from [nodejs.org](https://nodejs.org), then open the starter again. |
+| Windows asks whether to trust the downloaded starter | It is a short text file. Read it in Notepad first if you like, then decide. |
+| "Waiting for War Thunder" | Start the game. To check, open <http://127.0.0.1:8111> on the PC. |
+| "Waiting for battle" | Normal in the hangar. The map appears when the battle loads. |
+| The iPad can't open the page | Put both devices on the same Wi-Fi (guest networks often block this), then use **Allow LAN** on the PC. |
+| "Pair this device again" | The viewer was restarted. Scan the new code. |
+| The port is already in use | Close the other viewer window, or run `node lite/server.mjs --lan --open --port 9000`. |
 
-See [lite/README.md](lite/README.md) for the full feature list, relay restrictions, QR pairing details, and verification notes.
+The connection to the iPad is not encrypted. Use it on your home network only, and never forward its port to the internet.
 
-## Attribution
+## Credits
 
-Bundled map artwork, mission data, and icons under `assets/nt-map` come from Majorlier's Nuclear Thunder Interactive Map / WT-TAC. This is an unofficial community project and is not affiliated with Gaijin Entertainment.
+- [Majorlier's Nuclear Thunder Interactive Map](https://majorlier.github.io/nuclear-thunder-interactive-map/): map pictures, mission data and icons.
+- [WT-TAC](https://github.com/neuroZ68/wt-tac): the idea, and the code that tells your side from your aircraft.
 
-## Contributors
+[NOTICE.md](NOTICE.md) lists what came from where, and on what terms. Technical details are in [lite/README.md](lite/README.md).
 
-- Harry Jin ([@exterminatorrat](https://github.com/exterminatorrat))
+Made by Harry Jin ([@exterminatorrat](https://github.com/exterminatorrat)). War Thunder belongs to Gaijin, which is not connected to this project.
