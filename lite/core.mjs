@@ -1,4 +1,6 @@
-export const JSOW_A1_KILL_RADIUS_M = 100;
+// How close the aiming point must be to a target for the marker to turn green.
+// A chosen distance, not a weapon's kill radius.
+export const GREEN_RADIUS_M = 10;
 
 export const ERA_ORDER = [
   'rank-40-50', 'rank-39-39', 'rank-37-38',
@@ -465,7 +467,7 @@ export function distanceMeters(a, b) {
   return Math.hypot((a.xKm - b.xKm) * 1000, (a.zKm - b.zKm) * 1000);
 }
 
-export function findBlastHit(point, targets, radiusM = JSOW_A1_KILL_RADIUS_M) {
+export function findBlastHit(point, targets, radiusM = GREEN_RADIUS_M) {
   let best = null;
   let bestDistance = radiusM;
   for (const target of targets) {

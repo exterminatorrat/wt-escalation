@@ -1,5 +1,5 @@
 import {
-  JSOW_A1_KILL_RADIUS_M,
+  GREEN_RADIUS_M,
   boundsFromLayout,
   boundsFromMapInfo,
   classifyLiveCategory,
@@ -49,6 +49,7 @@ const OFFLINE_AFTER_MS = 900;
 const ICON_RETRY_MS = 30000;
 const ZOOM_MIN = 1;
 const ZOOM_MAX = 64;
+const MIN_RING_PX = 16;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const DYNAMIC_CATEGORIES = new Set(['player', 'air_fighter', 'air_attacker', 'air_bomber', 'air_heli', 'ship_warship', 'ship_carrier']);
 const SYNC_STORAGE_KEY = 'wt_tac_sync_mode';
@@ -660,8 +661,8 @@ function drawBlastRadii(target, rect) {
   if (!bounds || hits.length === 0) return;
   const mapMeters = bounds.spanXKm * 1000;
   if (!(mapMeters > 0)) return;
-  const radiusPx = rect.size * (JSOW_A1_KILL_RADIUS_M / mapMeters);
-  if (radiusPx < 2) return;
+  // To scale, 10 m is about 4 px on an iPad even at full zoom, so the ring never gets smaller than the icon it goes around.
+  const radiusPx = Math.max(MIN_RING_PX, rect.size * (GREEN_RADIUS_M / mapMeters));
   for (const hit of hits) {
     if (!hit) continue;
     const norm = worldToNormalized(bounds, hit.xKm, hit.zKm);
@@ -716,7 +717,7 @@ function buildMarkers() {
       el.className = 'selection-example';
       el.dataset.hit = 'true';
       el.dataset.target = hit.label;
-      el.dataset.radius = String(JSOW_A1_KILL_RADIUS_M);
+      el.dataset.radius = String(GREEN_RADIUS_M);
       el.setAttribute('aria-label', `${hit.label}, marker selected`);
       const brackets = svgElement('svg', {
         viewBox: '0 0 44 44',
@@ -845,7 +846,7 @@ function computeHits() {
   const enemyTeam = myTeam === 1 ? 2 : myTeam === 2 ? 1 : 0;
   const targets = enemyTeam ? layout.targets.filter(item => item.team === enemyTeam) : layout.targets;
   return pois.map(poi => {
-    const hit = findBlastHit({ xKm: poi.xKm, zKm: poi.zKm }, targets, JSOW_A1_KILL_RADIUS_M);
+    const hit = findBlastHit({ xKm: poi.xKm, zKm: poi.zKm }, targets, GREEN_RADIUS_M);
     return hit ? hit.target : null;
   });
 }
