@@ -1,13 +1,17 @@
 import {
   GREEN_RADIUS_M,
+  MAX_AIM_POINTS,
   boundsFromLayout,
   boundsFromMapInfo,
   classifyLiveCategory,
   classifyLiveSide,
+  cleanAimPoints,
   findBlastHit,
+  findSnapTarget,
   inferTeamFromCraft,
   isPointOfInterest,
   matchLayout,
+  nextAimNumber,
   objectPosition,
   pointToWorld,
   worldToNormalized,
@@ -17,6 +21,11 @@ const liveEl = document.querySelector('#live');
 const canvas = document.querySelector('#map');
 const ctx = canvas.getContext('2d');
 const markerLayer = document.querySelector('#markers');
+const aimLayer = document.querySelector('#aim-points');
+const aimAddBtn = document.querySelector('#aim-add');
+const aimClearBtn = document.querySelector('#aim-clear');
+const aimClearDivider = document.querySelector('#aim-clear-divider');
+const liveNote = document.querySelector('#live-note');
 const waitingEl = document.querySelector('#waiting');
 const waitingTitle = document.querySelector('#waiting-title');
 const waitingCopy = document.querySelector('#waiting-copy-text');
@@ -54,6 +63,15 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const DYNAMIC_CATEGORIES = new Set(['player', 'air_fighter', 'air_attacker', 'air_bomber', 'air_heli', 'ship_warship', 'ship_carrier']);
 const SYNC_STORAGE_KEY = 'wt_tac_sync_mode';
 const SYNC_COOKIE = 'wt_viewer_sync';
+const LIVE_NOTE = `Green within ${GREEN_RADIUS_M} m · read-only`;
+const AIM_STORAGE_KEY = 'wt_tac_aiming_points';
+const AIM_KEEP_MS = 6 * 60 * 60 * 1000;
+const AIM_SYNC_MS = 80;
+const AIM_RING_PX = 20;
+const AIM_SNAP_PX = 22;
+const AIM_STACK_PX = 18;
+const AIM_NAME_PX = 24;
+const AIM_LIFT_PX = 48;
 
 let layouts = [];
 let layout = null;
@@ -96,6 +114,14 @@ let sharedView = null;
 let pendingSharedView = null;
 let syncTimer = null;
 let networkInfo = null;
+let aimPoints = [];
+let aimTop = 0;
+let aimHintSeen = false;
+let aimUnsent = false;
+let aimSyncTimer = null;
+let sharedAim = null;
+const aimDrags = new Map();
+const deviceId = Math.random().toString(36).slice(2);
 let selectedPairIp = '';
 
 function normalizeSyncMode(value) {
@@ -512,15 +538,24 @@ function setSyncMode(next) {
   if (syncMode === 'mirror') {
     if (sharedView && activeMapKey && sharedView.mapKey === activeMapKey) applySharedView(sharedView);
     else queueSync(true);
+    if (activeMapKey && sharedAim?.mapKey === activeMapKey && sharedAim.points?.length > 0) {
+      showAimPoints(cleanAimPoints(sharedAim.points) ?? []);
+      saveAimPoints();
+    } else if (aimPoints.length > 0) queueAimSync();
   } else {
     clearTimeout(syncTimer);
     syncTimer = null;
+    aimUnsent = false;
   }
 }
 
 function requestSharedView() {
   if (syncMode !== 'mirror') return;
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'requestSync' }));
+}
+
+function requestAimPoints() {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'requestAimPoints' }));
 }
 
 function scheduleWsReconnect() {
@@ -544,10 +579,12 @@ function connectWS() {
   ws = socket;
   socket.onopen = () => {
     requestSharedView();
+    requestAimPoints();
   };
   socket.onmessage = event => {
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
+    if (message?.type === 'aim_points') { receiveAimPoints(message.payload); return; }
     if (!message || message.type !== 'state_sync') return;
     sharedView = message.payload;
     if (syncMode !== 'mirror' || !message.payload) return;
@@ -703,6 +740,8 @@ function clearMarkers() {
 function buildMarkers() {
   const show = inMatch && bounds && pois.length > 0;
   const key = show ? JSON.stringify(pois.map((_poi, index) => hits[index]?.id ?? '')) : '';
+  // The game is known to report only the aiming point in use. Should it send several, number them as it does, from 0.
+  const numbered = pois.length > 1;
   if (show && key === markerKey) {
     positionMarkers();
     return;
@@ -718,7 +757,7 @@ function buildMarkers() {
       el.dataset.hit = 'true';
       el.dataset.target = hit.label;
       el.dataset.radius = String(GREEN_RADIUS_M);
-      el.setAttribute('aria-label', `${hit.label}, marker selected`);
+      el.setAttribute('aria-label', `${numbered ? `Live aiming point ${index}, ` : ''}${hit.label}, marker selected`);
       const brackets = svgElement('svg', {
         viewBox: '0 0 44 44',
         fill: 'none',
@@ -730,7 +769,7 @@ function buildMarkers() {
       const label = document.createElement('div');
       label.className = 'selection-label';
       const title = document.createElement('strong');
-      title.textContent = hit.label;
+      title.textContent = numbered ? `${index} · ${hit.label}` : hit.label;
       const subtitle = document.createElement('span');
       const check = svgElement('svg', {
         viewBox: '0 0 16 16',
@@ -747,7 +786,8 @@ function buildMarkers() {
     } else {
       el.className = 'gps-example';
       el.dataset.hit = 'false';
-      el.setAttribute('aria-label', 'GPS marker');
+      const name = numbered ? `Live aiming point ${index}` : 'Live aiming point';
+      el.setAttribute('aria-label', name);
       const brackets = svgElement('svg', {
         viewBox: '0 0 24 24',
         fill: 'none',
@@ -757,7 +797,7 @@ function buildMarkers() {
       });
       brackets.append(makePath('M10 3H3v7M14 3h7v7M3 14v7h7M21 14v7h-7'));
       const label = document.createElement('span');
-      label.textContent = 'GPS marker';
+      label.textContent = name;
       el.append(brackets, label);
     }
     markerLayer.append(el);
@@ -789,6 +829,8 @@ function render() {
   }
   ctx.restore();
   positionMarkers();
+  followAimDrags();
+  positionAimPoints();
 }
 
 function scheduleRender() {
@@ -841,10 +883,15 @@ function computePois() {
   return list;
 }
 
-function computeHits() {
-  if (!layout || !Array.isArray(layout.targets) || layout.targets.length === 0) return pois.map(() => null);
+// The targets that can turn a point green: the enemy's, or everyone's until your side is known.
+function greenTargets() {
+  if (!Array.isArray(layout?.targets)) return [];
   const enemyTeam = myTeam === 1 ? 2 : myTeam === 2 ? 1 : 0;
-  const targets = enemyTeam ? layout.targets.filter(item => item.team === enemyTeam) : layout.targets;
+  return enemyTeam ? layout.targets.filter(item => item.team === enemyTeam) : layout.targets;
+}
+
+function computeHits() {
+  const targets = greenTargets();
   return pois.map(poi => {
     const hit = findBlastHit({ xKm: poi.xKm, zKm: poi.zKm }, targets, GREEN_RADIUS_M);
     return hit ? hit.target : null;
@@ -886,6 +933,7 @@ function goOffline(initial, error) {
   pois = [];
   hits = [];
   clearMarkers();
+  endAimDrags();
   showWaiting(title, copy);
   statusEl.textContent = initial ? 'Connecting' : status;
   dotEl.classList.remove('live');
@@ -997,6 +1045,7 @@ async function poll() {
       pois = [];
       hits = [];
       clearMarkers();
+      endAimDrags();
       showWaiting('Waiting for battle', 'War Thunder is running. The live map will appear when you enter a battle.');
       statusEl.textContent = 'Waiting for battle';
       dotEl.classList.remove('live');
@@ -1022,6 +1071,7 @@ async function poll() {
         if (pending) applySharedView(pending);
         else if (ws && ws.readyState === WebSocket.OPEN) queueSync(true);
       }
+      loadAimPoints();
     }
     if (layout) {
       mapModeEl.textContent = layout.mirror ? 'Nuclear Escalation · Mirror' : 'Nuclear Escalation';
@@ -1035,6 +1085,7 @@ async function poll() {
     pois = computePois();
     hits = computeHits();
     buildMarkers();
+    updateAimHits();
     setLive(true);
     statusEl.textContent = 'Map available';
     dotEl.classList.add('live');
@@ -1064,9 +1115,12 @@ function pointerCoordinates(event) {
   return { x: event.clientX - rect.left, y: event.clientY - rect.top };
 }
 
-canvas.addEventListener('pointerdown', event => {
+function mapPointerDown(event) {
   if (!inMatch) return;
   event.preventDefault();
+  // A hand that rests on the map must not move it while a point is being dragged.
+  if ([...aimDrags.values()].some(drag => drag.moved > 24)) return;
+  if (aimDrags.size > 0) giveDragsToMap();
   canvas.setPointerCapture(event.pointerId);
   const point = pointerCoordinates(event);
   pointers.set(event.pointerId, point);
@@ -1077,6 +1131,11 @@ canvas.addEventListener('pointerdown', event => {
     gesture = pinchState(values[0], values[1]);
   }
   canvas.classList.add('dragging');
+}
+
+canvas.addEventListener('pointerdown', event => {
+  selectAimPoint(null);
+  mapPointerDown(event);
 });
 
 canvas.addEventListener('pointermove', event => {
@@ -1122,12 +1181,410 @@ canvas.addEventListener('pointerup', endPointer);
 canvas.addEventListener('pointercancel', endPointer);
 canvas.addEventListener('lostpointercapture', endPointer);
 
-canvas.addEventListener('wheel', event => {
+for (const surface of [canvas, aimLayer]) {
+  surface.addEventListener('wheel', event => {
+    event.preventDefault();
+    if (!inMatch) return;
+    const point = pointerCoordinates(event);
+    zoomAt(Math.exp(-event.deltaY * 0.0015), point.x, point.y);
+  }, { passive: false });
+}
+
+// ---------------------------------------------------------------------------
+// Numbered aiming points, in the look the game gives its own. They live in the
+// viewer: you drag them, and nothing about them is sent to the game.
+
+function pointWorld(point) {
+  return pointToWorld(bounds, point.x, point.y);
+}
+
+function updateAimHits() {
+  if (!bounds) return;
+  const targets = greenTargets();
+  for (const point of aimPoints) {
+    const target = findBlastHit(pointWorld(point), targets, GREEN_RADIUS_M)?.target ?? null;
+    // The number tells which ring a name belongs to where several names stand together.
+    const name = target ? `${point.n} · ${target.label}` : '';
+    point.targetId = target?.id ?? '';
+    if (point.el.dataset.hit === String(Boolean(target)) && point.label.textContent === name) continue;
+    point.el.dataset.hit = String(Boolean(target));
+    point.label.textContent = name;
+    point.label.hidden = !target;
+    point.el.setAttribute('aria-label', target ? `Aiming point ${point.n}, on ${target.label}` : `Aiming point ${point.n}`);
+  }
+}
+
+function positionAimPoints() {
+  if (!bounds || aimPoints.length === 0) return;
+  const rect = mapRect();
+  const spots = [];
+  for (const point of aimPoints) {
+    const x = rect.x + point.x * rect.size;
+    const y = rect.y + point.y * rect.size;
+    // Points on the same spot turn their numbers around the ring, so each can be read.
+    const turn = spots.filter(other => Math.hypot(other.x - x, other.y - y) < AIM_STACK_PX).length * 48;
+    spots.push({ point, x, y });
+    point.el.style.left = `${x}px`;
+    point.el.style.top = `${y}px`;
+    point.ring.style.transform = `rotate(${turn}deg)`;
+    point.number.style.transform = `rotate(${turn}deg) translateY(-${AIM_RING_PX}px) rotate(${-turn}deg)`;
+  }
+  placeAimNames(spots);
+}
+
+// A name goes in the first of three lines under its ring that is free. Where a name would cover another
+// ring or name it stays away until its point is tapped, dragged or zoomed in on.
+function placeAimNames(spots) {
+  const inFront = ({ point }) => !point.remove.hidden || point.el.classList.contains('dragging');
+  const taken = [];
+  for (const spot of [...spots].sort((a, b) => inFront(b) - inFront(a))) {
+    const { point, x, y } = spot;
+    const first = inFront(spot);
+    const inset = Math.min(90, width / 2);
+    const middle = x >= 0 && x <= width ? clamp(x, inset, width - inset) : x;
+    const half = point.label.textContent.length * 3.6 + 10;
+    const covers = line => {
+      const top = y + 27 + line * AIM_NAME_PX;
+      return taken.some(name => Math.abs(name.middle - middle) < name.half + half && Math.abs(name.top - top) < AIM_NAME_PX - 1)
+        || spots.some(other => Math.hypot(other.x - x, other.y - y) >= AIM_STACK_PX
+          && Math.abs(other.x - middle) < half + AIM_RING_PX && other.y + AIM_RING_PX > top && other.y - AIM_RING_PX - 9 < top + 23);
+    };
+    const line = first ? 0 : [0, 1, 2].find(value => !covers(value));
+    point.el.classList.toggle('crowded', line === undefined);
+    if (line === undefined) continue;
+    if (!point.label.hidden) taken.push({ middle, half, top: y + 27 + line * AIM_NAME_PX });
+    point.below.style.transform = `translate(calc(-50% + ${middle - x}px), ${line * AIM_NAME_PX}px)`;
+  }
+}
+
+function updateAimControls() {
+  aimAddBtn.disabled = aimPoints.length >= MAX_AIM_POINTS;
+  aimClearBtn.hidden = aimPoints.length === 0;
+  aimClearDivider.hidden = aimPoints.length === 0;
+  liveNote.textContent = aimPoints.length > 0 && !aimHintSeen ? 'Drag a point onto a target · tap it to remove it' : LIVE_NOTE;
+}
+
+function selectAimPoint(point) {
+  for (const other of aimPoints) {
+    other.el.classList.toggle('selected', other === point);
+    if (other !== point && !other.remove.hidden) other.el.blur();
+    other.remove.hidden = other !== point;
+  }
+  if (point) raiseAimPoint(point);
+  positionAimPoints();
+}
+
+function raiseAimPoint(point) {
+  point.el.style.zIndex = String(++aimTop);
+}
+
+function createAimPoint({ n, x, y }) {
+  const el = document.createElement('div');
+  el.className = 'aim-point';
+  el.tabIndex = 0;
+  el.dataset.number = String(n);
+  el.setAttribute('role', 'group');
+  el.setAttribute('aria-label', `Aiming point ${n}`);
+  const ring = svgElement('svg', { viewBox: '0 0 48 48', fill: 'none', 'aria-hidden': 'true' });
+  // A circle with a gap at the top, where the number stands.
+  for (const name of ['aim-shade', 'aim-ring']) {
+    const path = makePath('M32.1 5.7A20 20 0 1 1 15.9 5.7');
+    path.setAttribute('class', name);
+    ring.append(path);
+  }
+  const number = document.createElement('span');
+  number.className = 'aim-number';
+  number.textContent = String(n);
+  const below = document.createElement('div');
+  below.className = 'aim-below';
+  const label = document.createElement('span');
+  label.className = 'aim-label';
+  label.hidden = true;
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'aim-remove';
+  remove.textContent = `Remove ${n}`;
+  remove.hidden = true;
+  below.append(label, remove);
+  el.append(ring, number, below);
+  const point = { n, x, y, targetId: '', el, ring, number, below, label, remove };
+  el.addEventListener('pointerdown', event => aimPointerDown(point, event));
+  el.addEventListener('pointermove', aimPointerMove);
+  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(name, aimPointerEnd);
+  el.addEventListener('keydown', event => {
+    if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+    event.preventDefault();
+    removeAimPoint(point);
+  });
+  remove.addEventListener('pointerdown', event => event.stopPropagation());
+  remove.addEventListener('click', () => removeAimPoint(point));
+  aimPoints.push(point);
+  aimPoints.sort((a, b) => a.n - b.n);
+  aimLayer.append(el);
+  raiseAimPoint(point);
+  return point;
+}
+
+function dropAimPoint(point) {
+  for (const [id, drag] of aimDrags) if (drag.point === point) aimDrags.delete(id);
+  aimPoints = aimPoints.filter(other => other !== point);
+  point.el.remove();
+}
+
+function removeAimPoint(point) {
+  dropAimPoint(point);
+  aimPointsChanged();
+}
+
+// Shows a list from storage or another device. A point under a finger here stays put.
+function showAimPoints(list) {
+  const wanted = new Map(list.map(item => [item.n, item]));
+  const held = new Set([...aimDrags.values()].map(drag => drag.point));
+  for (const point of [...aimPoints]) {
+    if (held.has(point)) { wanted.delete(point.n); continue; }
+    const item = wanted.get(point.n);
+    wanted.delete(point.n);
+    if (item) { point.x = item.x; point.y = item.y; } else dropAimPoint(point);
+  }
+  for (const item of wanted.values()) createAimPoint(item);
+  refreshAimPoints();
+}
+
+function refreshAimPoints() {
+  updateAimHits();
+  updateAimControls();
+  positionAimPoints();
+}
+
+function aimPointsChanged() {
+  refreshAimPoints();
+  saveAimPoints();
+  queueAimSync();
+}
+
+function plainAimPoints() {
+  return aimPoints.map(({ n, x, y }) => ({ n, x, y }));
+}
+
+function saveAimPoints() {
+  if (!activeMapKey) return;
+  try { window.localStorage?.setItem(AIM_STORAGE_KEY, JSON.stringify({ mapKey: activeMapKey, at: Date.now(), points: plainAimPoints() })); } catch {}
+}
+
+function storedAimPoints() {
+  try {
+    const saved = JSON.parse(window.localStorage?.getItem(AIM_STORAGE_KEY) ?? 'null');
+    // Map numbers start over with the game, so an old list can carry today's key.
+    if (saved?.mapKey === activeMapKey && Math.abs(Date.now() - saved.at) < AIM_KEEP_MS) return cleanAimPoints(saved.points) ?? [];
+  } catch {}
+  return [];
+}
+
+// Every map starts with its own list: what the other devices show, or what this one had before a reload.
+function loadAimPoints() {
+  endAimDrags();
+  aimUnsent = false;
+  clearTimeout(aimSyncTimer);
+  aimSyncTimer = null;
+  if (syncMode === 'mirror' && sharedAim?.mapKey === activeMapKey) {
+    showAimPoints(cleanAimPoints(sharedAim.points) ?? []);
+    return;
+  }
+  showAimPoints(storedAimPoints());
+  offerAimPoints();
+}
+
+// Tells the other devices about points that only this one has.
+function offerAimPoints() {
+  if (aimPoints.length > 0 && sharedAim && sharedAim.mapKey !== activeMapKey) queueAimSync();
+}
+
+function queueAimSync() {
+  if (syncMode !== 'mirror' || !activeMapKey) return;
+  aimUnsent = true;
+  if (aimSyncTimer) return;
+  aimSyncTimer = setTimeout(() => {
+    aimSyncTimer = null;
+    if (!aimUnsent || !ws || ws.readyState !== WebSocket.OPEN) return;
+    aimUnsent = false;
+    sharedAim = { mapKey: activeMapKey, from: deviceId, points: plainAimPoints() };
+    ws.send(JSON.stringify({ type: 'setAimPoints', payload: sharedAim }));
+  }, AIM_SYNC_MS);
+}
+
+function receiveAimPoints(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  // Changes made here while the connection was down are newer than what comes back.
+  if (aimUnsent) { queueAimSync(); return; }
+  if (payload.from === deviceId && sharedAim?.from === deviceId) return;
+  sharedAim = payload;
+  if (syncMode !== 'mirror' || !activeMapKey) return;
+  if (payload.mapKey === activeMapKey) {
+    showAimPoints(cleanAimPoints(payload.points) ?? []);
+    saveAimPoints();
+  } else offerAimPoints();
+}
+
+function moveAimPoint(drag) {
+  const rect = mapRect();
+  const { point } = drag;
+  // A finger hides what it touches, so the point rises above it as the drag gets going.
+  // Near the bottom edge it rises less, to keep targets there in reach.
+  const risen = drag.touch ? Math.min(1, drag.moved / AIM_LIFT_PX) : 0;
+  const lift = AIM_LIFT_PX * clamp((height - drag.y) / (2 * AIM_LIFT_PX), 0, 1);
+  point.x = clamp((drag.x + drag.grabX * (1 - risen) - rect.x) / rect.size, 0, 1);
+  point.y = clamp((drag.y + drag.grabY * (1 - risen) - lift * risen - rect.y) / rect.size, 0, 1);
+  const reachM = AIM_SNAP_PX / rect.size * bounds.spanXKm * 1000;
+  const taken = new Set(aimPoints.filter(other => other !== point).map(other => other.targetId));
+  const target = findSnapTarget(pointWorld(point), greenTargets(), reachM, taken);
+  if (target) Object.assign(point, worldToNormalized(bounds, target.xKm, target.zKm));
+}
+
+function startAimDrag(point, event, at, { grabX = 0, grabY = 0, moved = 0 } = {}) {
+  aimDrags.set(event.pointerId, {
+    point, startX: at.x, startY: at.y, x: at.x, y: at.y, grabX, grabY, moved,
+    touch: event.pointerType === 'touch', active: moved > 0, fromX: point.x, fromY: point.y,
+  });
+  point.el.setPointerCapture(event.pointerId);
+  raiseAimPoint(point);
+}
+
+function aimPointerDown(point, event) {
+  if (!inMatch || event.button > 0) return;
   event.preventDefault();
-  if (!inMatch) return;
-  const point = pointerCoordinates(event);
-  zoomAt(Math.exp(-event.deltaY * 0.0015), point.x, point.y);
-}, { passive: false });
+  // The second finger of a pinch can land on a point; it still belongs to the map.
+  if (pointers.size > 0) { mapPointerDown(event); return; }
+  if ([...aimDrags.values()].some(drag => drag.point === point)) return;
+  const at = pointerCoordinates(event);
+  const rect = mapRect();
+  startAimDrag(point, event, at, { grabX: rect.x + point.x * rect.size - at.x, grabY: rect.y + point.y * rect.size - at.y });
+}
+
+function aimPointerMove(event) {
+  const drag = aimDrags.get(event.pointerId);
+  if (!drag) return;
+  const at = pointerCoordinates(event);
+  drag.x = at.x;
+  drag.y = at.y;
+  drag.moved = Math.max(drag.moved, Math.hypot(at.x - drag.startX, at.y - drag.startY));
+  if (!drag.active) {
+    if (drag.moved < (drag.touch ? 8 : 4)) return;
+    drag.active = true;
+    selectAimPoint(null);
+  }
+  drag.point.el.classList.add('dragging');
+  moveAimPoint(drag);
+  aimClearBtn.classList.toggle('drop', overButton(aimClearBtn, event));
+  refreshAimPoints();
+  queueAimSync();
+}
+
+function aimPointerEnd(event) {
+  const drag = aimDrags.get(event.pointerId);
+  if (!drag) return;
+  aimDrags.delete(event.pointerId);
+  const { point } = drag;
+  point.el.classList.remove('dragging');
+  aimClearBtn.classList.remove('drop');
+  if (!drag.active) {
+    if (event.type !== 'pointerup') return;
+    selectAimPoint(point.remove.hidden ? point : null);
+    point.el.focus({ preventScroll: true });
+    return;
+  }
+  if (event.type === 'pointerup' && overButton(aimClearBtn, event)) { removeAimPoint(point); return; }
+  aimHintSeen = true;
+  aimPointsChanged();
+}
+
+function overButton(button, event) {
+  const box = button.getBoundingClientRect();
+  return !button.hidden && event.clientX > box.left && event.clientX < box.right && event.clientY > box.top && event.clientY < box.bottom;
+}
+
+// Two fingers that land on a point and on the map are a pinch, not a drag.
+function giveDragsToMap() {
+  for (const [id, drag] of [...aimDrags]) {
+    aimDrags.delete(id);
+    drag.point.x = drag.fromX;
+    drag.point.y = drag.fromY;
+    drag.point.el.classList.remove('dragging');
+    pointers.set(id, { x: drag.x, y: drag.y });
+    canvas.setPointerCapture(id);
+  }
+  aimPointsChanged();
+}
+
+// Zooming or Sync can move the map under a held point; it stays with the pointer.
+function followAimDrags() {
+  if (!bounds || aimDrags.size === 0) return;
+  for (const drag of aimDrags.values()) if (drag.active) moveAimPoint(drag);
+  updateAimHits();
+}
+
+function endAimDrags() {
+  for (const drag of aimDrags.values()) drag.point.el.classList.remove('dragging');
+  aimDrags.clear();
+  aimClearBtn.classList.remove('drop');
+}
+
+// A new point goes to the middle of the view, or next to the points already there.
+function freeAimSpot() {
+  const rect = mapRect();
+  const taken = aimPoints.map(point => ({ x: rect.x + point.x * rect.size, y: rect.y + point.y * rect.size }));
+  for (let ring = 0; ring < 8; ring++) {
+    for (const [dx, dy] of ring === 0 ? [[0, 0]] : [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+      const x = width / 2 + dx * ring * 64;
+      const y = height / 2 + dy * ring * 64;
+      const nx = (x - rect.x) / rect.size;
+      const ny = (y - rect.y) / rect.size;
+      if (x < 40 || x > width - 40 || y < 40 || y > height - 40 || nx < 0 || nx > 1 || ny < 0 || ny > 1) continue;
+      if (taken.every(other => Math.hypot(other.x - x, other.y - y) >= 60)) return { x: nx, y: ny };
+    }
+  }
+  return { x: clamp((width / 2 - rect.x) / rect.size, 0, 1), y: clamp((height / 2 - rect.y) / rect.size, 0, 1) };
+}
+
+function addAimPoint(spot = freeAimSpot()) {
+  const n = nextAimNumber(aimPoints);
+  if (!inMatch || n < 0) return null;
+  selectAimPoint(null);
+  const point = createAimPoint({ n, ...spot });
+  aimPointsChanged();
+  return point;
+}
+
+// The button works both ways: click it for a point in the middle, or drag a point straight out of it.
+let aimAddPress = null;
+let aimAddedAt = -Infinity;
+aimAddBtn.addEventListener('pointerdown', event => {
+  if (!inMatch || event.button > 0) return;
+  aimAddPress = event.pointerId;
+  aimAddBtn.setPointerCapture(event.pointerId);
+});
+aimAddBtn.addEventListener('pointermove', event => {
+  if (aimAddPress !== event.pointerId || overButton(aimAddBtn, event)) return;
+  aimAddPress = null;
+  const at = pointerCoordinates(event);
+  const rect = mapRect();
+  const point = addAimPoint({ x: clamp((at.x - rect.x) / rect.size, 0, 1), y: clamp((at.y - rect.y) / rect.size, 0, 1) });
+  if (!point) return;
+  startAimDrag(point, event, at, { moved: AIM_LIFT_PX });
+  aimPointerMove(event);
+});
+aimAddBtn.addEventListener('pointerup', event => {
+  if (aimAddPress !== event.pointerId) return;
+  aimAddPress = null;
+  aimAddedAt = performance.now();
+  addAimPoint();
+});
+aimAddBtn.addEventListener('pointercancel', () => { aimAddPress = null; });
+// Keyboards and screen readers click without a press. After a press the point is already there.
+aimAddBtn.addEventListener('click', () => { if (performance.now() - aimAddedAt > 600) addAimPoint(); });
+aimClearBtn.addEventListener('click', () => {
+  for (const point of [...aimPoints]) dropAimPoint(point);
+  aimPointsChanged();
+});
 
 zoomInBtn.addEventListener('click', () => zoomAt(1.35, width / 2, height / 2));
 zoomOutBtn.addEventListener('click', () => zoomAt(1 / 1.35, width / 2, height / 2));

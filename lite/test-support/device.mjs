@@ -32,6 +32,9 @@ export function openDevice({ url, cookie, width = 1180, height = 820, dpr = 2, c
     click: selector => call('click', { selector }),
     wheel: args => call('wheel', args),
     drag: args => call('drag', args),
+    aim: args => call('aim', args),
+    dragAim: args => call('dragAim', args),
+    pointer: args => call('pointer', args),
     hide: hidden => call('hide', { hidden }),
     picture: file => call('picture', { file }),
     resetTimings: () => call('resetTimings'),
@@ -113,18 +116,20 @@ async function runDevice() {
     }
     set textContent(value) { this.text = String(value); this.children = []; }
     get textContent() { return this.text + this.children.map(child => (typeof child === 'string' ? child : child.textContent)).join(''); }
-    append(...nodes) { this.children.push(...nodes); }
-    replaceChildren(...nodes) { this.children = nodes; }
-    remove() {}
+    append(...nodes) { for (const node of nodes) if (node instanceof Element) node.parent = this; this.children.push(...nodes); }
+    replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+    remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); }
     setAttribute(key, value) { this.attributes[key] = String(value); }
     getAttribute(key) { return this.attributes[key] ?? null; }
     removeAttribute(key) { delete this.attributes[key]; if (key === 'src') this.src = ''; }
     addEventListener(name, handler) { (this.listeners[name] ??= []).push(handler); }
-    emit(name, event = {}) { for (const handler of this.listeners[name] ?? []) handler({ preventDefault() {}, target: this, ...event }); }
+    emit(name, event = {}) { for (const handler of this.listeners[name] ?? []) handler({ type: name, preventDefault() {}, stopPropagation() {}, target: this, ...event }); }
     setPointerCapture() {}
     focus() {}
+    blur() {}
     select() {}
-    getBoundingClientRect() { return { left: 0, top: 0, width, height, right: width, bottom: height }; }
+    // Only the map has a size here; buttons take no room.
+    getBoundingClientRect() { const [w, h] = ['map', 'live'].includes(this.id) ? [width, height] : [0, 0]; return { left: 0, top: 0, width: w, height: h, right: w, bottom: h }; }
   }
   function canvasElement(id = '') {
     const element = new Element('canvas', id);
@@ -227,6 +232,17 @@ async function runDevice() {
   const markers = () => document.querySelector('#markers').children.map(node => ({
     green: node.dataset.hit === 'true', label: node.textContent, left: node.style.left, top: node.style.top,
   }));
+  const aimNode = number => document.querySelector('#aim-points').children.find(node => node.dataset.number === String(number));
+  const aims = () => document.querySelector('#aim-points').children.map(node => {
+    const [, number, below] = node.children;
+    const [label, remove] = below.children;
+    return {
+      n: Number(node.dataset.number), number: number.textContent, green: node.dataset.hit === 'true', label: label.textContent,
+      x: parseFloat(node.style.left), y: parseFloat(node.style.top), selected: !remove.hidden,
+    };
+  }).sort((a, b) => a.n - b.n);
+  const send = ({ on = '#map', aim, type, id = 1, x, y, pointerType = 'mouse' }) => (aim === undefined ? document.querySelector(on) : aimNode(aim))
+    .emit(type, { pointerId: id, clientX: x, clientY: y, pointerType, button: 0 });
   let last = '';
   setInterval(() => {
     const now = markers();
@@ -244,7 +260,7 @@ async function runDevice() {
       modalOpen: !document.querySelector('#mobile-modal').hidden, qr: document.querySelector('#qr-image').src ?? '',
       pairUrl: text('#pair-url'), warning: document.querySelector('#lan-warning').hidden ? '' : text('#lan-warning'), allowLanHidden: document.querySelector('#allow-lan').hidden,
       icons: Number(document.querySelector('#map').dataset.icons ?? 0), mapImage: document.querySelector('#map').dataset.mapImage ?? '',
-      markers: markers(), timings,
+      markers: markers(), aims: aims(), note: text('#live-note'), timings,
     }),
     click: ({ selector }) => document.querySelector(selector).emit('click'),
     wheel: ({ x = width / 2, y = height / 2, deltaY }) => document.querySelector('#map').emit('wheel', { clientX: x, clientY: y, deltaY }),
@@ -253,6 +269,15 @@ async function runDevice() {
       map.emit('pointerdown', { pointerId: 1, clientX: from[0], clientY: from[1] });
       map.emit('pointermove', { pointerId: 1, clientX: to[0], clientY: to[1] });
       map.emit('pointerup', { pointerId: 1 });
+    },
+    pointer: send,
+    // Taps the point's Remove button, or drags the point the way a mouse or a finger does.
+    aim: ({ remove }) => aimNode(remove).children[2].children[1].emit('click'),
+    dragAim: ({ n, to, pointerType, steps = 6 }) => {
+      const { x, y } = aims().find(item => item.n === n);
+      send({ aim: n, type: 'pointerdown', x, y, pointerType });
+      for (let step = 1; step <= steps; step++) send({ aim: n, type: 'pointermove', x: x + (to[0] - x) * step / steps, y: y + (to[1] - y) * step / steps, pointerType });
+      send({ aim: n, type: 'pointerup', x: to[0], y: to[1], pointerType });
     },
     hide: ({ hidden }) => {
       document.hidden = hidden; document.visibilityState = hidden ? 'hidden' : 'visible';

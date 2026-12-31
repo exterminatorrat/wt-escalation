@@ -10,10 +10,14 @@ import {
   MAP_CONFIGS,
   boundsFromLayout,
   boundsFromMapInfo,
+  MAX_AIM_POINTS,
   buildLayout,
+  cleanAimPoints,
   findBlastHit,
+  findSnapTarget,
   inferTeamFromCraft,
   matchLayout,
+  nextAimNumber,
   pointToWorld,
   worldToNormalized,
 } from './core.mjs';
@@ -282,7 +286,7 @@ test('static target layouts are served read-only from bundled Majorlier map data
   } finally { await close(viewer); await close(original); }
 });
 
-test('GPS marker turns green within 10 m of a target', () => {
+test('an aiming point turns green within 10 m of a target', () => {
   const target = { xKm: 10, zKm: -20, label: 'S-300 · Radar' };
   const nearby = { xKm: 10.008, zKm: -20, label: 'S-300 · Launcher' };
   assert.equal(GREEN_RADIUS_M, 10);
@@ -501,6 +505,16 @@ test('WebSocket state sync mirrors view changes across paired clients', async ()
     paired.send({ type: 'requestSync' });
     const requested = await paired.next(message => message.type === 'state_sync');
     assert.deepEqual(requested.payload, { version: 3, mapKey: 'map-a', view: { scale: 4, tx: -10, ty: 30 } });
+
+    // Aiming points reach every device, malformed ones reach none, and a device that joins later can ask for them.
+    a.send({ type: 'setAimPoints', payload: { mapKey: 'map-a', from: 'device-a', points: 'none' } });
+    a.send({ type: 'setAimPoints', payload: { from: 'device-a', points: [{ n: 7, x: 0.1, y: 0.1 }] } });
+    a.send({ type: 'setAimPoints', payload: { mapKey: 'map-a', from: 'device-a', points: [{ n: 1, x: 0.25, y: 0.5 }, { n: 0, x: 2, y: 0 }] } });
+    const shared = { mapKey: 'map-a', from: 'device-a', points: [{ n: 1, x: 0.25, y: 0.5 }] };
+    assert.deepEqual((await b.next(message => message.type === 'aim_points')).payload, shared);
+    await paired.next(message => message.type === 'aim_points');
+    paired.send({ type: 'requestAimPoints' });
+    assert.deepEqual((await paired.next(message => message.type === 'aim_points')).payload, shared);
   } finally {
     a?.close();
     b?.close();
@@ -508,4 +522,51 @@ test('WebSocket state sync mirrors view changes across paired clients', async ()
     await close(viewer);
     await close(original);
   }
+});
+
+test('Buk-M3 launchers and radars and the airfield HQ-11s turn green on every map and mirror', () => {
+  for (const config of MAP_CONFIGS) {
+    for (const mirror of [false, true]) {
+      const entries = JSON.parse(readFileSync('assets/nt-map/' + (mirror ? config.mirrorFile : config.file), 'utf8'));
+      const layout = buildLayout(config, mirror, entries);
+      const listed = (name, categories) => entries.filter(entry => categories(entry.category)).flatMap(entry => entry.units_by_era?.['rank-40-50'] ?? [])
+        .filter(unit => name.test(unit.name)).map(unit => ({ xKm: unit.world_pos[0] / 1000, zKm: unit.world_pos[2] / 1000 }));
+      const units = [
+        ['Buk-M3 · Launcher', listed(/^ussr_buk_m3_launcher$/, category => category !== 'airfield'), 9],
+        ['Buk-M3 · Radar', listed(/^ussr_buk_m3_fcs$/, category => category !== 'airfield'), 3],
+        ['HQ-11 · Airfield', listed(/^cn_hq_11$/, category => category === 'airfield'), config.id === 'city' ? 10 : 12],
+      ];
+      for (const [label, positions, count] of units) {
+        assert.equal(positions.length, count, `${label} on ${layout.id}, mirror ${mirror}`);
+        for (const position of positions) {
+          const enemies = layout.targets.filter(target => target.team === 1);
+          assert.equal(findBlastHit(position, enemies)?.target.label, label);
+          assert.equal(findBlastHit({ xKm: position.xKm + 0.0098, zKm: position.zKm }, enemies)?.target.label, label);
+          assert.equal(findBlastHit(position, layout.targets.filter(target => target.team === 2)), null);
+        }
+      }
+      // Each HQ-11 can be told apart, and nothing else at an airfield is a target.
+      assert.equal(new Set(layout.targets.map(target => target.id)).size, layout.targets.length);
+      assert.deepEqual([...new Set(layout.targets.filter(target => target.airfield).map(target => target.system))], ['HQ-11']);
+    }
+  }
+});
+
+test('a dragged aiming point locks onto the nearest free target in reach', () => {
+  const [a, b] = [{ id: 'a', xKm: 0, zKm: 0 }, { id: 'b', xKm: 0.1, zKm: 0 }];
+  assert.equal(findSnapTarget({ xKm: 0.01, zKm: 0 }, [a, b], 200), a);
+  assert.equal(findSnapTarget({ xKm: 0.01, zKm: 0 }, [a, b], 200, new Set(['a'])), b);
+  assert.equal(findSnapTarget({ xKm: 0.01, zKm: 0 }, [a, b], 50, new Set(['a'])), a);
+  assert.equal(findSnapTarget({ xKm: 0.3, zKm: 0 }, [a, b], 50), null);
+});
+
+test('aiming points get the lowest free number, and bad ones are dropped', () => {
+  assert.equal(nextAimNumber([]), 0);
+  assert.equal(nextAimNumber([{ n: 0 }, { n: 2 }]), 1);
+  assert.equal(nextAimNumber(Array.from({ length: MAX_AIM_POINTS }, (_, n) => ({ n }))), -1);
+  assert.equal(cleanAimPoints('x'), null);
+  assert.deepEqual(cleanAimPoints([
+    { n: 2, x: 0.5, y: 0.123456789 }, { n: 0, x: 0, y: 1 }, { n: 0, x: 0.4, y: 0.4 }, null, 'x', { n: -1, x: 0, y: 0 }, { n: 1.5, x: 0, y: 0 },
+    { n: MAX_AIM_POINTS, x: 0, y: 0 }, { n: 3, x: 1.1, y: 0 }, { n: 4, x: '0.5', y: 0 }, { n: 5, x: NaN, y: 0 },
+  ]), [{ n: 0, x: 0, y: 1 }, { n: 2, x: 0.5, y: 0.1234568 }]);
 });

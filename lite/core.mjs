@@ -2,6 +2,9 @@
 // A chosen distance, not a weapon's kill radius.
 export const GREEN_RADIUS_M = 10;
 
+// Numbered aiming points placed in the viewer. The game numbers its own from 0 too.
+export const MAX_AIM_POINTS = 32;
+
 export const ERA_ORDER = [
   'rank-40-50', 'rank-39-39', 'rank-37-38',
   'rank-35-36', 'rank-34-34', 'rank-31-33', 'rank-31-36',
@@ -129,6 +132,21 @@ export function buildLayout(config, mirror, entries) {
 
     if (entry.category === 'airfield') {
       layout.airfields.push({ name: entry.name, team: entry.team, xKm, zKm });
+      pickEraUnits(entry.units_by_era).forEach((unit, index) => {
+        if (lower(unit.name) !== 'cn_hq_11') return;
+        layout.targets.push({
+          id: `${entry.name}:C:${unit.number ?? index}`,
+          site: entry.name,
+          team: entry.team,
+          role: 'C',
+          kind: 'shorad',
+          system: 'HQ-11',
+          label: 'HQ-11 · Airfield',
+          airfield: true,
+          xKm: Number(unit.world_pos?.[0] ?? 0) / 1000,
+          zKm: Number(unit.world_pos?.[2] ?? 0) / 1000,
+        });
+      });
       continue;
     }
 
@@ -403,7 +421,9 @@ export function matchLayout({ bounds, objects, layouts, playerTeamHint = 0 }) {
   for (const layout of candidates) {
     const tol = 3.0 / layout.spanKm;
     const afNorm = layout.airfields.map(af => anchorPosition(layout, af));
-    const targetNorm = layout.targets.map(target => anchorPosition(layout, target));
+    // Airfields already count above, so what stands on them must not count twice.
+    const siteTargets = layout.targets.filter(target => !target.airfield);
+    const targetNorm = siteTargets.map(target => anchorPosition(layout, target));
     for (const myTeam of [2, 1]) {
       let posHits = 0;
       let colorHits = 0;
@@ -424,8 +444,8 @@ export function matchLayout({ bounds, objects, layouts, playerTeamHint = 0 }) {
       for (const anchor of secondaryAnchors) {
         let hit = false;
         let sideOk = false;
-        for (let index = 0; index < layout.targets.length; index++) {
-          const target = layout.targets[index];
+        for (let index = 0; index < siteTargets.length; index++) {
+          const target = siteTargets[index];
           const norm = targetNorm[index];
           if (Math.hypot(norm.x - anchor.x, norm.y - anchor.y) <= tol) {
             hit = true;
@@ -478,4 +498,31 @@ export function findBlastHit(point, targets, radiusM = GREEN_RADIUS_M) {
     }
   }
   return best ? { target: best, distM: bestDistance } : null;
+}
+
+// The target that an aiming point locks onto while it is dragged: the nearest
+// one in reach. When targets are crowded together on screen, one that no other
+// point holds yet comes first, so several points can share a site.
+export function findSnapTarget(point, targets, reachM, takenIds = new Set()) {
+  const free = findBlastHit(point, targets.filter(target => !takenIds.has(target.id)), reachM);
+  return (free ?? findBlastHit(point, targets, reachM))?.target ?? null;
+}
+
+export function nextAimNumber(points) {
+  const used = new Set(points.map(point => point.n));
+  for (let n = 0; n < MAX_AIM_POINTS; n++) if (!used.has(n)) return n;
+  return -1;
+}
+
+// Keeps only well-formed points. Seven decimals are 3 cm or less on every map.
+export function cleanAimPoints(raw) {
+  if (!Array.isArray(raw)) return null;
+  const points = new Map();
+  for (const item of raw.slice(0, MAX_AIM_POINTS)) {
+    const { n, x, y } = item ?? {};
+    if (!Number.isInteger(n) || n < 0 || n >= MAX_AIM_POINTS || points.has(n)) continue;
+    if (![x, y].every(value => Number.isFinite(value) && value >= 0 && value <= 1)) continue;
+    points.set(n, { n, x: Math.round(x * 1e7) / 1e7, y: Math.round(y * 1e7) / 1e7 });
+  }
+  return [...points.values()].sort((a, b) => a.n - b.n);
 }
