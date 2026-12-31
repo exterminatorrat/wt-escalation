@@ -2,6 +2,18 @@
 // A chosen distance, not a weapon's kill radius.
 export const GREEN_RADIUS_M = 10;
 
+// The only targets that turn the marker green, by the name the map gives them.
+// Every other target is shown on the map and leaves the marker yellow.
+const GREEN_TARGETS = new Set([
+  'Buk-M3 · Launcher', 'Buk-M3 · Radar', 'HQ-11 · Airfield',
+  'S-300 · Radar', 'S-300 · Search radar', 'SAMP/T · Radar', 'Type 03 · Radar',
+  '55Zh6 Nebo AEW', 'TPS-59 AEW',
+]);
+
+export function turnsGreen(target) {
+  return GREEN_TARGETS.has(target.label);
+}
+
 export const ERA_ORDER = [
   'rank-40-50', 'rank-39-39', 'rank-37-38',
   'rank-35-36', 'rank-34-34', 'rank-31-33', 'rank-31-36',
@@ -129,6 +141,21 @@ export function buildLayout(config, mirror, entries) {
 
     if (entry.category === 'airfield') {
       layout.airfields.push({ name: entry.name, team: entry.team, xKm, zKm });
+      pickEraUnits(entry.units_by_era).forEach((unit, index) => {
+        if (lower(unit.name) !== 'cn_hq_11') return;
+        layout.targets.push({
+          id: `${entry.name}:C:${unit.number ?? index}`,
+          site: entry.name,
+          team: entry.team,
+          role: 'C',
+          kind: 'shorad',
+          system: 'HQ-11',
+          label: 'HQ-11 · Airfield',
+          airfield: true,
+          xKm: Number(unit.world_pos?.[0] ?? 0) / 1000,
+          zKm: Number(unit.world_pos?.[2] ?? 0) / 1000,
+        });
+      });
       continue;
     }
 
@@ -403,7 +430,9 @@ export function matchLayout({ bounds, objects, layouts, playerTeamHint = 0 }) {
   for (const layout of candidates) {
     const tol = 3.0 / layout.spanKm;
     const afNorm = layout.airfields.map(af => anchorPosition(layout, af));
-    const targetNorm = layout.targets.map(target => anchorPosition(layout, target));
+    // Airfields already count above, so what stands on them must not count twice.
+    const siteTargets = layout.targets.filter(target => !target.airfield);
+    const targetNorm = siteTargets.map(target => anchorPosition(layout, target));
     for (const myTeam of [2, 1]) {
       let posHits = 0;
       let colorHits = 0;
@@ -424,8 +453,8 @@ export function matchLayout({ bounds, objects, layouts, playerTeamHint = 0 }) {
       for (const anchor of secondaryAnchors) {
         let hit = false;
         let sideOk = false;
-        for (let index = 0; index < layout.targets.length; index++) {
-          const target = layout.targets[index];
+        for (let index = 0; index < siteTargets.length; index++) {
+          const target = siteTargets[index];
           const norm = targetNorm[index];
           if (Math.hypot(norm.x - anchor.x, norm.y - anchor.y) <= tol) {
             hit = true;

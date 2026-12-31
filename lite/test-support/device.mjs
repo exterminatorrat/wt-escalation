@@ -230,10 +230,10 @@ async function runDevice() {
   let last = '';
   setInterval(() => {
     const now = markers();
-    const key = JSON.stringify(now.map(item => [item.green, item.left, item.top]));
+    const key = JSON.stringify(now.map(item => [item.green, item.label, item.left, item.top]));
     if (key === last) return;
     last = key;
-    parentPort.postMessage({ change: { at: Date.now(), green: now[0]?.green ?? false, count: now.length, left: now[0]?.left, top: now[0]?.top } });
+    parentPort.postMessage({ change: { at: Date.now(), green: now[0]?.green ?? false, count: now.length, label: now[0]?.label ?? '', left: now[0]?.left, top: now[0]?.top } });
   }, 1);
 
   const text = selector => document.querySelector(selector).textContent;

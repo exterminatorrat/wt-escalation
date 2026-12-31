@@ -10,6 +10,7 @@ import {
   matchLayout,
   objectPosition,
   pointToWorld,
+  turnsGreen,
   worldToNormalized,
 } from './core.js';
 
@@ -844,7 +845,7 @@ function computePois() {
 function computeHits() {
   if (!layout || !Array.isArray(layout.targets) || layout.targets.length === 0) return pois.map(() => null);
   const enemyTeam = myTeam === 1 ? 2 : myTeam === 2 ? 1 : 0;
-  const targets = enemyTeam ? layout.targets.filter(item => item.team === enemyTeam) : layout.targets;
+  const targets = layout.targets.filter(item => turnsGreen(item) && (!enemyTeam || item.team === enemyTeam));
   return pois.map(poi => {
     const hit = findBlastHit({ xKm: poi.xKm, zKm: poi.zKm }, targets, GREEN_RADIUS_M);
     return hit ? hit.target : null;

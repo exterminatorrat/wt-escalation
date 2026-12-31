@@ -26,7 +26,9 @@ The window prints a user name (`viewer`), a password that changes on every start
 ## Targets and the green marker
 
 - Target positions come from the mission files in `assets/nt-map` (`map_data_*.json`), for four maps and their mirrored versions. They are fixed starting positions. The game's feed doesn't say whether a target is still alive.
-- The marker (`point_of_interest` in the feed) turns green within `GREEN_RADIUS_M`, 10 m, of an enemy target. The closest target wins. Until your side is known, targets of both sides count. Targets on the same side are never closer than 76 m to each other.
+- The marker (`point_of_interest` in the feed) turns green within `GREEN_RADIUS_M`, 10 m, of an enemy target on the green list, `GREEN_TARGETS` in `core.mjs`: Buk-M3 launchers and radars, S-300 radars, airfield HQ-11s, SAMP/T radars, Type 03 radars, and the Nebo and TPS-59 early-warning radars. All other targets are only drawn. Until your side is known, targets of both sides count. No other target on the same side is closer than 76 m to one on the list.
+- The page follows the feed's current aiming point. When it jumps to another target, the marker's color and name change together.
+- At airfields only the HQ-11s are targets: 12 on each map, 10 on South Eastern City, all on one side. They don't take part in recognising the map.
 - 10 m is about 4 px on an iPad at full zoom, so the ring around a hit target is drawn at least 16 px in radius. The color follows the real distance, not the ring.
 
 ### How precise 10 m is
@@ -38,18 +40,18 @@ The window prints a user name (`viewer`), a password that changes on every start
 | South Eastern City, Kamchatka | 131.072 km | 0.13 m |
 | Archipelago, Northern Islands | 262.144 km | 0.26 m |
 
-**The target positions.** The distance from a target's position to the nearest unit or building listed at its site, in the bundled files for all four maps and their mirrors:
+**The target positions.** The distance from a green target's position to the nearest unit listed at its site, in the bundled files for all four maps and their mirrors:
 
-| Target | Distance | Why |
-| --- | --- | --- |
-| SAM radars and launchers, ranks 37 and up | 0 m | The layout for the highest ranks is used. |
-| The same, below rank 37 | 0 to 137 m | Sites have other layouts there. Depending on the rank, 10 to 31 of the 84 on a map are more than 10 m off. |
-| Short-range defence, early-warning radars | 0 m | |
-| Fuel and ammo depots, assembly areas | 0 m | The main building stands on the position. An assembly area's two others are 121 m or more away. |
-| Strongpoints | 27.5 m | The position is the middle of the site. The files list only vehicles there, out to 121 m. |
-| Tactical missiles (TBM) | Unknown | The position is the middle of a random spawn area. |
+| Target | On each map | Distance | At other ranks |
+| --- | --- | --- | --- |
+| Buk-M3 launchers and radars | 9 and 3 | 0 m, ranks 40 and up | Other SAMs stand on the same spots, except ranks 28 to 30: up to 137 m off. |
+| S-300 tracking and search radars | 5 and 5 | 0 m, ranks 37 and up | The tracking radars are up to 77 m off at ranks 28 to 36. Otherwise other radars stand on the same spots. |
+| HQ-11s at airfields | 12, or 10 on South Eastern City | 0 m, ranks 37 and up | An Osa, Strela-10 or ZSU-23-4 stands on the same spot. |
+| SAMP/T radars | 10 | 0 m, ranks 37 and up | Other radars stand on the same spots, but 5 of the 10 are up to 72 m off below rank 31. |
+| Type 03 radars | 3 | 0 m, ranks 40 and up | Other radars stand on the same spots. |
+| Nebo and TPS-59 early-warning radars | 3 each | 0 m, all ranks | |
 
-Rank 37 is battle rating 13.3 by [WT-TAC](https://github.com/neuroZ68/wt-tac)'s formula. About 28 m would be the smallest radius that also reaches a vehicle at every strongpoint. No radius covers the TBMs reliably.
+Rank 37 is battle rating 13.3, and rank 40 is 14.3, by [WT-TAC](https://github.com/neuroZ68/wt-tac)'s formula.
 
 **The weapon.** The AGM-154A1's warhead is 87.1 kg of Comp. H6, 117.59 kg of TNT equivalent, in the [public datamine](https://github.com/gszabi99/War-Thunder-Datamine) (game version 2.63.0.52, checked December 30, 2026). A reading of the same tables gives blast damage out to about 20 m and fragments, thinning with distance, to about 119 m. None of this was tested in the game.
 
@@ -82,6 +84,6 @@ War Thunder's own **Show QR for Assistant** button ([added on June 24, 2026](htt
 node --test
 ```
 
-Run it from the main folder. The tests start a made-up game on your computer and run the real viewer script on stand-in devices. They cover sign-in and pairing, the security checks above, all maps and mirrors, the marker at 9.8 m and 10.2 m, Sync between a PC and an iPad-sized screen, and losing and finding the game, the viewer and the pairing again.
+Run it from the main folder. The tests start a made-up game on your computer and run the real viewer script on stand-in devices. They cover sign-in and pairing, the security checks above, all maps and mirrors, the marker at 9.8 m and 10.2 m from every target on the green list and right on top of everything else, for both sides on every map and mirror, jumping from one target to the next, Sync between a PC and an iPad-sized screen, and losing and finding the game, the viewer and the pairing again.
 
 They don't cover a live War Thunder client, a real iPad or browser, or the firewall commands on Windows and Linux.
