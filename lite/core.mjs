@@ -2,9 +2,6 @@
 // A chosen distance, not a weapon's kill radius.
 export const GREEN_RADIUS_M = 10;
 
-// Numbered aiming points placed in the viewer. The game numbers its own from 0 too.
-export const MAX_AIM_POINTS = 32;
-
 export const ERA_ORDER = [
   'rank-40-50', 'rank-39-39', 'rank-37-38',
   'rank-35-36', 'rank-34-34', 'rank-31-33', 'rank-31-36',
@@ -498,31 +495,4 @@ export function findBlastHit(point, targets, radiusM = GREEN_RADIUS_M) {
     }
   }
   return best ? { target: best, distM: bestDistance } : null;
-}
-
-// The target that an aiming point locks onto while it is dragged: the nearest
-// one in reach. When targets are crowded together on screen, one that no other
-// point holds yet comes first, so several points can share a site.
-export function findSnapTarget(point, targets, reachM, takenIds = new Set()) {
-  const free = findBlastHit(point, targets.filter(target => !takenIds.has(target.id)), reachM);
-  return (free ?? findBlastHit(point, targets, reachM))?.target ?? null;
-}
-
-export function nextAimNumber(points) {
-  const used = new Set(points.map(point => point.n));
-  for (let n = 0; n < MAX_AIM_POINTS; n++) if (!used.has(n)) return n;
-  return -1;
-}
-
-// Keeps only well-formed points. Seven decimals are 3 cm or less on every map.
-export function cleanAimPoints(raw) {
-  if (!Array.isArray(raw)) return null;
-  const points = new Map();
-  for (const item of raw.slice(0, MAX_AIM_POINTS)) {
-    const { n, x, y } = item ?? {};
-    if (!Number.isInteger(n) || n < 0 || n >= MAX_AIM_POINTS || points.has(n)) continue;
-    if (![x, y].every(value => Number.isFinite(value) && value >= 0 && value <= 1)) continue;
-    points.set(n, { n, x: Math.round(x * 1e7) / 1e7, y: Math.round(y * 1e7) / 1e7 });
-  }
-  return [...points.values()].sort((a, b) => a.n - b.n);
 }

@@ -1,6 +1,8 @@
 // Runs the real viewer page script on stand-in devices against a made-up game.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { MAP_CONFIGS, boundsFromLayout, worldToNormalized } from './core.mjs';
 import { createViewer } from './server.mjs';
 import { startFakeGame } from './test-support/fake-game.mjs';
 import { openDevice } from './test-support/device.mjs';
@@ -31,10 +33,61 @@ test('the aiming point is yellow just outside 10 m of a target and green just in
     game.aimAt(target, meters);
     for (const device of [pc, ipad]) {
       const state = await device.until(now => onScreen(now) && now.markers[0].green === green);
-      assert.match(state.markers[0].label, green ? /S-300 · Radar/ : /Live aiming point/);
+      assert.match(state.markers[0].label, green ? /S-300 · Radar/ : /GPS marker/);
       assert.equal(state.map, 'Kamchatka');
     }
   }
+});
+
+test('the marker turns green on every Buk-M3 launcher and radar, airfield HQ-11 and S-300 radar, on all maps and mirrors', async () => {
+  const kinds = [
+    { unit: 'ussr_buk_m3_launcher', label: 'Buk-M3 · Launcher', count: () => 9 },
+    { unit: 'ussr_buk_m3_fcs', label: 'Buk-M3 · Radar', count: () => 3 },
+    { unit: 'cn_hq_11', label: 'HQ-11 · Airfield', count: map => (map === 'city' ? 10 : 12) },
+    { unit: 'ussr_ai_sam_radar_5n63s', label: 'S-300 · Radar', count: () => 5 },
+    { unit: 'ussr_ai_sam_radar_5n64s', label: 'S-300 · Search radar', count: () => 5 },
+  ];
+  await Promise.all(MAP_CONFIGS.flatMap(config => [false, true].map(async mirror => {
+    const name = `${config.id}, mirror ${mirror}`;
+    // Where the units stand comes straight from the mission file, not from the viewer's own target list.
+    const units = JSON.parse(readFileSync(`assets/nt-map/${mirror ? config.mirrorFile : config.file}`, 'utf8'))
+      .flatMap(entry => entry.units_by_era?.['rank-40-50'] ?? [])
+      .map(unit => ({ ...kinds.find(kind => kind.unit === unit.name), xKm: unit.world_pos?.[0] / 1000, zKm: unit.world_pos?.[2] / 1000 }))
+      .filter(unit => unit.label);
+    for (const { label, count } of kinds) assert.equal(units.filter(unit => unit.label === label).length, count(config.id), `${label} on ${name}`);
+
+    const ownGame = await startFakeGame({ map: config.id, mirror });
+    const ownViewer = createViewer({ upstream: ownGame.origin, secret: 's' });
+    await listen(ownViewer);
+    const device = openDevice({ url: `http://127.0.0.1:${ownViewer.address().port}/viewer`, cookie });
+    try {
+      // One aiming point, as in a match, on one unit of each kind.
+      for (const { label } of kinds) {
+        const unit = units.find(item => item.label === label);
+        for (const [meters, green] of [[10.2, false], [9.8, true], [0, true]]) {
+          ownGame.aimAt(unit, meters);
+          const state = await device.until(now => onScreen(now) && now.markers[0].green === green && (!green || now.markers[0].label.startsWith(label)), 10000);
+          assert.equal(/Mirror/.test(state.mode), mirror, name);
+        }
+      }
+      // Then a point on every one of them at once, just inside and just outside 10 m.
+      ownGame.state.poi = null;
+      const bounds = boundsFromLayout(ownGame.layout);
+      const round = value => Math.round(value * 1e6) / 1e6;
+      for (const [meters, green] of [[9.8, true], [10.2, false], [0, true]]) {
+        ownGame.state.extra = units.map(unit => {
+          const { x, y } = worldToNormalized(bounds, unit.xKm - meters / 1000, unit.zKm);
+          return { type: 'point_of_interest', icon: 'point_of_interest', color: '#fa0C00', x: round(x), y: round(y) };
+        });
+        const { markers } = await device.until(now => now.live && now.markers.length === units.length && now.markers.every(marker => marker.green === green), 10000);
+        if (green) markers.forEach((marker, index) => assert.ok(marker.label.startsWith(units[index].label), `${marker.label} on ${name}`));
+      }
+    } finally {
+      await device.close();
+      await stop(ownViewer);
+      await ownGame.close();
+    }
+  })));
 });
 
 test('friendly targets never turn the marker green', async () => {
@@ -65,84 +118,6 @@ test('Sync shows the same place on screens of different sizes, and Solo does not
   await ipad.click('#sync-mode');
   await pc.click('#fit');
   await ipad.until(state => state.sync === 'Sync' && state.live);
-});
-
-// Where a target is on a device's screen: the live marker is aimed at it and read back.
-async function onDevice(device, item) {
-  game.aimAt(item);
-  const { markers: [marker] } = await device.until(state => state.markers.length === 1 && state.markers[0].green
-    && state.markers[0].label.startsWith(item.label) && near(state, item));
-  return [parseFloat(marker.left), parseFloat(marker.top)];
-}
-// At the fitted view, where the test knows how the map lies on the screen.
-function near(state, item) {
-  const { minKm, spanKm } = game.layout;
-  const side = Math.min(1180, 820);
-  const x = 1180 / 2 - side / 2 + (item.xKm - minKm) / spanKm * side;
-  const y = 820 / 2 - side / 2 + (minKm + spanKm - item.zKm) / spanKm * side;
-  return Math.hypot(parseFloat(state.markers[0].left) - x, parseFloat(state.markers[0].top) - y) < 1;
-}
-const labels = state => state.aims.map(point => [point.n, point.green, point.label]);
-
-test('several aiming points can be dragged onto targets and are green at the same time', async () => {
-  await ipad.click('#fit');
-  const pick = label => game.enemies.find(item => item.label === label);
-  const wanted = [pick('Buk-M3 · Launcher'), pick('HQ-11 · Airfield'), pick('S-300 · Radar')];
-  for (const [n, item] of wanted.entries()) {
-    const to = await onDevice(ipad, item);
-    const view = (await ipad.read()).markers[0];
-    await ipad.click('#aim-add');
-    assert.equal((await ipad.read()).aims.length, n + 1);
-    // A finger covers what it points at, so a point stands a little above it.
-    if (n === 1) await ipad.dragAim({ n, to: [to[0], to[1] + 48], pointerType: 'touch', steps: 12 });
-    // Let go 0.2 px, or 32 m, beside the target: the point locks onto it.
-    else await ipad.dragAim({ n, to: [to[0] + 0.2, to[1]], pointerType: 'mouse' });
-    const now = await ipad.read();
-    assert.deepEqual([now.markers[0].left, now.markers[0].top], [view.left, view.top], 'dragging a point must not move the map');
-  }
-  const state = await ipad.read();
-  assert.deepEqual(labels(state), wanted.map((item, n) => [n, true, `${n} · ${item.label}`]));
-  assert.deepEqual(state.aims.map(point => point.number), ['0', '1', '2']);
-
-  // Sync shows them on the PC as well.
-  assert.deepEqual(labels(await pc.until(other => other.aims.length === 3 && other.aims.every(point => point.green))), labels(state));
-
-  // Away from every target a point is yellow again, and the others stay green.
-  await ipad.dragAim({ n: 0, to: [200, 60], pointerType: 'mouse' });
-  assert.deepEqual((await ipad.read()).aims.map(point => point.green), [false, true, true]);
-});
-
-test('aiming points can be removed one by one or all at once, and Solo keeps its own', async () => {
-  await ipad.aim({ remove: 1 });
-  assert.deepEqual((await ipad.read()).aims.map(point => point.n), [0, 2]);
-  await pc.until(state => state.aims.length === 2);
-  await ipad.click('#aim-add');
-  assert.deepEqual((await ipad.read()).aims.map(point => point.n), [0, 1, 2]);
-  await pc.until(state => state.aims.length === 3);
-
-  await ipad.click('#sync-mode');
-  await ipad.click('#aim-clear');
-  await new Promise(resolve => setTimeout(resolve, 300));
-  assert.equal((await ipad.read()).aims.length, 0);
-  assert.equal((await pc.read()).aims.length, 3);
-  await ipad.click('#sync-mode');
-  await ipad.until(state => state.sync === 'Sync' && state.aims.length === 3);
-  await pc.click('#aim-clear');
-  await ipad.until(state => state.aims.length === 0);
-});
-
-test('if the game sends several aiming points, each is shown with its number', async () => {
-  const { minKm, spanKm } = game.layout;
-  const at = item => ({ x: (item.xKm - minKm) / spanKm, y: (minKm + spanKm - item.zKm) / spanKm });
-  game.state.poi = null;
-  game.state.extra = [target, { xKm: 0, zKm: 0 }].map(item => ({ type: 'point_of_interest', icon: 'point_of_interest', color: '#fa0C00', ...at(item) }));
-  const state = await ipad.until(now => now.markers.length === 2);
-  assert.deepEqual(state.markers.map(marker => marker.green), [true, false]);
-  assert.match(state.markers[0].label, /^0 · S-300 · Radar/);
-  assert.match(state.markers[1].label, /Live aiming point 1/);
-  game.state.extra = [];
-  game.aimAt(target, 0);
-  await ipad.until(now => now.markers.length === 1 && now.markers[0].green);
 });
 
 test('two devices on different maps do not answer each other without end', async () => {

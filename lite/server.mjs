@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { gzipSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
-import { MAP_CONFIGS, buildLayout, cleanAimPoints } from './core.mjs';
+import { MAP_CONFIGS, buildLayout } from './core.mjs';
 import { qrSvg } from './qr.mjs';
 import { attachWsHub } from './ws.mjs';
 import { createGameFeed } from './game-feed.mjs';
@@ -272,9 +272,6 @@ export function createViewer({
   const origin = new URL(upstream);
   if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || origin.username || origin.password) throw new Error('Upstream must be local HTTP');
   let sharedView = { version: 1, mapKey: '', view: { scale: 1, tx: 0, ty: 0 } };
-  // Numbered aiming points that people place in the viewer. They stay between
-  // the paired devices and never reach the game.
-  let sharedAim = { mapKey: '', from: '', points: [] };
   let wsHub = null;
   let unusedOpenCode = openCode;
   const feed = createGameFeed(origin);
@@ -338,13 +335,6 @@ export function createViewer({
         ['scale', 'tx', 'ty', 'cx', 'cy'].every(key => next.view[key] === sharedView.view[key])) return;
     sharedView = { version: sharedView.version + 1, mapKey: next.mapKey, view: next.view };
     if (wsHub) wsHub.broadcast({ type: 'state_sync', payload: sharedView });
-  }
-
-  function publishSharedAim(raw) {
-    const points = cleanAimPoints(raw?.points);
-    if (!points || typeof raw.mapKey !== 'string' || !raw.mapKey) return;
-    sharedAim = { mapKey: raw.mapKey.slice(0, 200), from: String(raw.from ?? '').slice(0, 40), points };
-    if (wsHub) wsHub.broadcast({ type: 'aim_points', payload: sharedAim });
   }
 
   function signIn(res) {
@@ -492,10 +482,6 @@ export function createViewer({
         publishSharedView(cleanSharedView(message.payload.payload ?? message.payload));
       } else if (message.type === 'requestSync') {
         wsHub.sendJson(client, { type: 'state_sync', payload: sharedView });
-      } else if (message.type === 'setAimPoints') {
-        publishSharedAim(message.payload);
-      } else if (message.type === 'requestAimPoints') {
-        wsHub.sendJson(client, { type: 'aim_points', payload: sharedAim });
       }
     },
   });
