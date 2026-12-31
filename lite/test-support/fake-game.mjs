@@ -12,10 +12,9 @@ export function readLayout(id, mirror = false) {
   return buildLayout(config, mirror, JSON.parse(readFileSync(file, 'utf8')));
 }
 
-export async function startFakeGame({ map = 'kamchatka', mirror = false, craft = 'f_15ex', port = 0 } = {}) {
+export async function startFakeGame({ map = 'kamchatka', mirror = false, myTeam = 2, craft = myTeam === 1 ? 'su_35s' : 'f_15ex', port = 0 } = {}) {
   const layout = readLayout(map, mirror);
   const bounds = boundsFromLayout(layout);
-  const myTeam = 2;
   const enemies = layout.targets.filter(target => target.team !== myTeam);
   const state = { mode: 'battle', poi: null, generation: 1, craft, extra: [] };
   const counts = {};

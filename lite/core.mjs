@@ -2,6 +2,18 @@
 // A chosen distance, not a weapon's kill radius.
 export const GREEN_RADIUS_M = 10;
 
+// The only targets that turn the marker green, by the name the map gives them.
+// Every other target is shown on the map and leaves the marker yellow.
+const GREEN_TARGETS = new Set([
+  'Buk-M3 · Launcher', 'Buk-M3 · Radar', 'HQ-11 · Airfield',
+  'S-300 · Radar', 'S-300 · Search radar', 'SAMP/T · Radar', 'Type 03 · Radar',
+  '55Zh6 Nebo AEW', 'TPS-59 AEW',
+]);
+
+export function turnsGreen(target) {
+  return GREEN_TARGETS.has(target.label);
+}
+
 export const ERA_ORDER = [
   'rank-40-50', 'rank-39-39', 'rank-37-38',
   'rank-35-36', 'rank-34-34', 'rank-31-33', 'rank-31-36',
